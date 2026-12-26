@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
+const { paths, localFile } = require('./album-media');
 const { themeOf } = require('./album-themes');
 
 const escapeHtml = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c =>
@@ -17,7 +18,7 @@ const WORDS = {
     documentText: 'Texto del documento', ai: 'Comentario de IA',
     open: 'Abrir archivo', external: 'Abrir enlace original (requiere internet)',
     missing: 'Archivo no disponible en esta copia', notes: 'Archivos y enlaces',
-    help: 'Extrae album.html y ábrelo en un navegador. Las fotos, los videos y los audios están incorporados en ese archivo; los documentos adjuntos, si los hay, están en medios.',
+    help: 'Extrae todo el ZIP y abre album.html en tu navegador. Conserva la carpeta medios junto a album.html para ver los archivos sin conexión.',
     playback: 'Pulsa reproducir para escuchar el audio original del video. Abre este archivo en un navegador, no en una vista previa de documentos.',
     offline: 'Los archivos incluidos se pueden abrir sin conexión. Los enlaces originales necesitan internet.',
     top: 'Volver a la portada', noDate: 'Sin fecha', by: 'Por',
@@ -28,7 +29,7 @@ const WORDS = {
     document: 'Document', people: 'People', transcript: 'Transcript',
     documentText: 'Document text', ai: 'AI comment', open: 'Open file',
     external: 'Open original link (internet required)', missing: 'File unavailable in this copy',
-    notes: 'Files and links', help: 'Extract album.html and open it in a browser. Photos, videos and audio are embedded in that file; document attachments, if any, are in medios.',
+    notes: 'Files and links', help: 'Extract the entire ZIP and open album.html in your browser. Keep the medios folder next to album.html to view the files offline.',
     playback: 'Press play to hear the original video audio. Open this file in a browser, not a document preview.',
     offline: 'Included files work offline. Original links require internet.',
     top: 'Back to cover', noDate: 'No date', by: 'By',
@@ -93,24 +94,22 @@ function convertMedia(source, kind) {
 async function prepareAlbumHTML({ family, album, items, lang = 'es', uploadDir }) {
   lang = lang === 'en' ? 'en' : 'es';
   const w = WORDS[lang], e = escapeHtml;
-  let root = null;
-  try { root = await fs.promises.realpath(uploadDir || process.env.UPLOAD_DIR || path.join(__dirname, 'uploads')); }
-  catch (err) { if (err.code !== 'ENOENT') throw err; }
   let embeddedBytes = 0;
   const entries = [], copied = new Map(), notes = [], sections = [], toc = [];
   const allowed = new Set(['.jpg','.jpeg','.png','.webp','.gif','.avif','.heic','.mp4','.m4v','.mov','.webm','.ogv','.avi','.mkv','.mp3','.wav','.m4a','.ogg','.oga','.aac','.flac','.pdf','.txt','.md','.docx']);
   async function mediaFile(value, kind) {
-    if (!value || !root || typeof value !== 'string' || !/^\/uploads\/[^/\\]+$/.test(value)) return null;
     try {
-      const source = await fs.promises.realpath(path.join(root, path.basename(value)));
-      const relative = path.relative(root, source);
-      if (relative.startsWith('..') || path.isAbsolute(relative)) return null;
+      const source = await localFile(value, uploadDir);
+      if (!source) return null;
       const key = source + ':' + kind;
       if (copied.has(key)) return copied.get(key);
       const stat = await fs.promises.stat(source);
       if (!stat.isFile()) return null;
       await fs.promises.access(source, fs.constants.R_OK);
-      if (kind !== 'document') {
+      // Files produced by media-normalize already use browser-compatible codecs.
+      // Stream them as ZIP entries without transcoding or holding base64 in RAM.
+      const ready = { photo: '.view.jpg', video: '.view.mp4', audio: '.view.mp3' };
+      if (kind !== 'document' && !source.toLowerCase().endsWith(ready[kind])) {
         const converted = await convertMedia(source, kind).catch(err => { if (err.code !== 'ALBUM_TOO_LARGE') err.code = 'MEDIA_CONVERSION_FAILED'; throw err; });
         embeddedBytes += converted.data.length;
         if (embeddedBytes > 120 * 1024 * 1024) { const err = new Error('Embedded album too large'); err.code = 'ALBUM_TOO_LARGE'; throw err; }
@@ -119,7 +118,8 @@ async function prepareAlbumHTML({ family, album, items, lang = 'es', uploadDir }
         return uri;
       }
       const ext = path.extname(source).toLowerCase();
-      const name = `medios/archivo-${String(entries.length + 1).padStart(4, '0')}${allowed.has(ext) ? ext : '.bin'}`;
+      const label = { photo: 'foto', video: 'video', audio: 'audio', document: 'archivo' }[kind];
+      const name = `medios/${label}-${String(entries.length + 1).padStart(4, '0')}${allowed.has(ext) ? ext : '.bin'}`;
       entries.push({ name, path: source, size: stat.size });
       copied.set(key, name);
       return name;
@@ -142,8 +142,8 @@ async function prepareAlbumHTML({ family, album, items, lang = 'es', uploadDir }
     number++;
     const title = m.title || `${w.memory} ${number}`;
     const media = [];
-    const photoPaths = [...new Set([m.photo_path, ...(m.photo_paths || [])].filter(Boolean))];
-    const videoPaths = [...new Set([m.video_path, ...(m.video_paths || [])].filter(Boolean))];
+    const photoPaths = paths(m, 'photo');
+    const videoPaths = paths(m, 'video');
     for (const [kind, field, remote] of [
       ['photo','photo_path','photo_url'], ['video','video_path','video_url'],
       ['audio','audio_path',null], ['document','doc_path',null],

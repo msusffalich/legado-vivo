@@ -1,10 +1,16 @@
 <%- include('view-inc-familytabs', { tab: 'workshop' }) %>
+<% const english = typeof lang !== 'undefined' && lang === 'en';
+   const hasMedia = items.some(it => it.kind === 'memory' &&
+     (it.memory.photo_path || it.memory.video_path || it.memory.photo_paths?.length || it.memory.video_paths?.length)); %>
 <div class="row between">
   <h1>📖 <%= album.title %></h1>
   <p>
     <a class="btn" href="/families/<%= family.id %>/workshop/<%= album.id %>/download"><%= t('download_pdf') %></a>
     <a class="btn" download href="/families/<%= family.id %>/workshop/<%= album.id %>/download-md"><%= t('download_md') %></a>
-    <a class="btn" href="/families/<%= family.id %>/workshop/<%= album.id %>/download-html"><%= t('download_html') %></a>
+    <a class="btn" href="/families/<%= family.id %>/workshop/<%= album.id %>/download-html"><%= t('download_html') %> (ZIP)</a>
+    <% if (hasMedia) { %>
+    <button type="button" class="btn" id="makeMovie" data-endpoint="/families/<%= family.id %>/workshop/<%= album.id %>/movie"><%= english ? 'Create MP4' : 'Generar MP4' %></button>
+    <% } %>
     <% if (canWrite) { %>
     <a class="btn small" href="/families/<%= family.id %>/workshop/<%= album.id %>/edit"><%= t('edit_album') %></a>
     <form class="inline" method="post" action="/families/<%= family.id %>/workshop/<%= album.id %>/delete"
@@ -16,7 +22,62 @@
   </p>
 </div>
 <p class="muted"><%= memCount === 1 ? t('one_memory') : t('memories_count', { n: memCount }) %></p>
-<p class="muted small"><%= t('album_html_hint') %></p>
+<p class="muted small"><%= english ? 'Extract the entire ZIP. Keep the medios folder next to album.html.' : 'Extrae todo el ZIP. Conserva la carpeta medios junto a album.html.' %></p>
+<% if (hasMedia) { %>
+<div class="card">
+  <strong><%= english ? 'Album movie' : 'Película del álbum' %></strong>
+  <p class="muted small"><%= english ? 'Photos appear for 3 seconds each. Videos play in full with their sound, in album order.' : 'Cada foto dura 3 segundos. Los videos se reproducen completos con su sonido, en el orden del álbum.' %></p>
+  <progress id="movieProgress" hidden></progress>
+  <span id="movieStatus" role="status" aria-live="polite"></span>
+  <a id="movieDownload" class="btn" style="display:none" download><%= english ? 'Download MP4' : 'Descargar MP4' %></a>
+</div>
+<script>
+(() => {
+  const btn = document.getElementById('makeMovie');
+  const link = document.getElementById('movieDownload');
+  const label = document.getElementById('movieStatus');
+  const bar = document.getElementById('movieProgress');
+  const en = <%- JSON.stringify(english) %>;
+  const base = btn.dataset.endpoint;
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    link.style.display = 'none';
+    bar.hidden = false;
+    bar.removeAttribute('value');
+    label.textContent = en ? 'Preparing movie…' : 'Preparando película…';
+    try {
+      let response = await fetch(base, { method: 'POST', headers: { 'X-Legado-Export': 'movie' } });
+      if (response.status === 429) {
+        label.textContent = en ? 'Another export is running. Try again shortly.' : 'Hay otra exportación en curso. Intenta de nuevo en unos minutos.';
+        return;
+      }
+      while (response.ok && !response.redirected) {
+        const job = await response.json();
+        bar.max = job.total;
+        bar.value = job.done;
+        if (job.state === 'ready') {
+          link.href = base + '/' + encodeURIComponent(job.id) + '/download';
+          link.style.display = 'inline-block';
+          label.textContent = en ? 'Ready. Download within one hour. ' : 'Lista. Descárgala durante la próxima hora. ';
+          link.click();
+          return;
+        }
+        if (job.state !== 'working') break;
+        label.textContent = (en ? 'Processing files ' : 'Procesando archivos ') + job.done + ' / ' + job.total;
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        response = await fetch(base + '/' + encodeURIComponent(job.id), { cache: 'no-store' });
+      }
+      throw new Error('Export unavailable');
+    } catch {
+      label.textContent = en ? 'Could not get the movie. Check your session or try again. You can also download the ZIP.' : 'No se pudo obtener la película. Revisa tu sesión o vuelve a intentarlo. También puedes descargar el ZIP.';
+    } finally {
+      btn.disabled = false;
+      bar.hidden = true;
+    }
+  });
+})();
+</script>
+<% } %>
 <p class="muted small"><%= t('by_author', { name: album.author_name || '—' }) %> · <%= t('created_on', { date: fmtDate(album.created_at) }) %> · <%= t('theme_' + (album.theme || 'general')) %></p>
 <% if (album.narrative) { %><div class="card"><p style="white-space:pre-wrap"><%= album.narrative %></p></div><% } %>
 <div class="grid">

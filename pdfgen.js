@@ -1,13 +1,14 @@
 'use strict';
 // Generación del álbum PDF con maquetación editorial (pdfkit):
 // portada temática (título, autor, fecha, motivo decorativo), página de narrativa,
-// un recuerdo por página (la imagen nunca se parte ni queda huérfana),
+// un recuerdo por sección (la imagen nunca se parte ni queda huérfana),
 // cabecera con el título del álbum y número de página al pie.
 const PDFDocument = require('pdfkit');
 const fs = require('fs');
 const path = require('path');
 const { t } = require('./i18n');
 const { ensureVideoThumb } = require('./video-thumb');
+const { visuals, localFile } = require('./album-media');
 const { themeOf } = require('./album-themes');
 
 const UPLOAD_DIR = () => process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
@@ -352,9 +353,8 @@ async function drawMemory(doc, { m, idx, total, albumTitle, lang, theme }) {
 
   // Imagen (foto o primer cuadro del video): va primera para que nunca quede
   // huérfana ni partida entre páginas.
-  const img = await resolveImage(m);
-  if (img) placeImageFit(doc, img, maxW, 380, theme);
-  else if (m.video_path) drawVideoPlaceholder(doc, maxW, Math.min(300, maxW * 9 / 16));
+  const media = visuals(m);
+  if (media.length) await drawVisual(doc, media[0], maxW, 380, theme, lang);
 
   // Kicker, título y datos
   doc.fontSize(10).fillColor(theme.accent)
@@ -394,6 +394,26 @@ async function drawMemory(doc, { m, idx, total, albumTitle, lang, theme }) {
 
   // Comentario opcional de la IA como nota de cierre
   drawAiComment(doc, { m, lang, theme });
+
+  // Two large, uncropped frames per continuation page, never split a frame.
+  for (let i = 1; i < media.length; i += 2) {
+    doc.addPage();
+    drawTopBand(doc, theme);
+    drawCornerMarks(doc, theme);
+    doc.fontSize(10).fillColor(theme.accent)
+      .text(t(lang, 'memory_of', { n: idx, total }).toUpperCase(), { characterSpacing: 1.5 });
+    doc.moveDown(0.35);
+    doc.fontSize(16).fillColor(INK).text(truncate(m.title || albumTitle, 80),
+      { width: maxW, height: 38, ellipsis: true });
+    drawDivider(doc, theme);
+    const group = media.slice(i, i + 2);
+    const top = 140, step = 315;
+    for (const [row, asset] of group.entries()) {
+      doc.x = doc.page.margins.left;
+      doc.y = top + row * step;
+      await drawVisual(doc, asset, maxW, group.length === 1 ? 570 : 265, theme, lang);
+    }
+  }
 }
 
 // Tarjeta del documento adjunto: icono vectorial (las fuentes base no traen 📄),
@@ -485,18 +505,31 @@ function drawAudioButton(doc, { m, lang, theme }) {
   doc.moveDown(0.8);
 }
 
-// Foto existente, o miniatura del primer cuadro del video (se genera si falta).
-async function resolveImage(m) {
-  if (m.photo_path) {
-    const p = path.join(UPLOAD_DIR(), path.basename(m.photo_path));
-    if (fs.existsSync(p)) return p;
-  }
-  if (m.video_path) {
+async function drawVisual(doc, asset, width, height, theme, lang) {
+  const video = asset.kind === 'video';
+  const file = await localFile(asset.value);
+  const image = video && file ? await ensureVideoThumb(file) : file;
+  const left = doc.page.margins.left;
+  const label = (video ? 'Video' : lang === 'en' ? 'Photo' : 'Foto') + ' ' + asset.index;
+  const origin = process.env.APP_URL || (process.env.RAILWAY_PUBLIC_DOMAIN && 'https://' + process.env.RAILWAY_PUBLIC_DOMAIN);
+  const link = file && video && origin ? origin.replace(/\/$/, '') + '/uploads/' + encodeURIComponent(path.basename(file)) : null;
+  doc.fontSize(10);
+  let shown = false;
+  if (image) {
     try {
-      return await ensureVideoThumb(path.join(UPLOAD_DIR(), path.basename(m.video_path)));
-    } catch (e) { return null; }
+      placeImageFit(doc, image, width, height, theme);
+      shown = true;
+    } catch (err) {
+      console.warn('[album-pdf] unreadable frame', asset.index);
+    }
   }
-  return null;
+  if (!shown && video && file) drawVideoPlaceholder(doc, width, Math.min(height, width * 9 / 16));
+  const missing = (!shown && !video) || !file;
+  const hint = missing ? (lang === 'en' ? 'File unavailable' : 'Archivo no disponible')
+    : link ? (lang === 'en' ? 'Open in Legado Vivo' : 'Abrir en Legado Vivo') : '';
+  doc.fontSize(10).fillColor(theme.accent).text(label + (hint ? '  ·  ' + hint : ''),
+    left, doc.y, { width, align: 'center', link: link || undefined, underline: Boolean(link) });
+  doc.moveDown(0.8);
 }
 
 // Dibuja una imagen centrada ajustada a maxW×maxH SIN distorsión: se usa la

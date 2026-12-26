@@ -214,18 +214,26 @@ router.get('/:aid', async (req, res) => {
   });
 });
 
-router.get('/:aid/download', async (req, res) => {
+async function loadExport(req) {
   const { rows } = await db.query(
     'SELECT a.*, u.name AS author_name FROM albums a LEFT JOIN users u ON u.id=a.created_by WHERE a.id=$1 AND a.family_id=$2',
     [req.params.aid, req.family.id]);
-  if (!rows.length) return res.status(404).render('view-layout', { page: 'view-error', title: '404', message: req.t('not_found') });
+  if (!rows.length) return null;
   const album = rows[0];
   const items = await resolveItems(normalizeBlocks(album.memory_ids), req.family.id);
-  const pdf = await generateAlbumPDF({ family: req.family, album, items, lang: req.lang });
   const fname = album.title.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'album';
-  res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Disposition', `attachment; filename="${fname}.pdf"`);
-  res.send(pdf);
+  return { family: req.family, album, items, lang: req.lang, fname };
+}
+
+require('./album-movie').movieRoutes(router, loadExport);
+
+router.get('/:aid/download', async (req, res, next) => {
+  try {
+    const data = await loadExport(req);
+    if (!data) return res.status(404).send(req.t('not_found'));
+    const pdf = await generateAlbumPDF(data);
+    res.set('Cache-Control', 'private, no-store').attachment(data.fname + '.pdf').send(pdf);
+  } catch (err) { next(err); }
 });
 
 // One Markdown file for the saved album, preserving memory and story order.
@@ -254,14 +262,10 @@ router.get('/:aid/download-md', async (req, res, next) => {
 // Authentication and family membership are enforced by the parent router.
 router.get('/:aid/download-html', async (req, res, next) => {
   try {
-    const { rows } = await db.query(
-      'SELECT a.*, u.name AS author_name FROM albums a LEFT JOIN users u ON u.id=a.created_by WHERE a.id=$1 AND a.family_id=$2',
-      [req.params.aid, req.family.id]);
-    if (!rows.length) return res.status(404).render('view-layout', { page: 'view-error', title: '404', message: req.t('not_found') });
-    const album = rows[0];
-    const items = await resolveItems(normalizeBlocks(album.memory_ids), req.family.id);
-    const { entries, size } = await prepareAlbumHTML({ family: req.family, album, items, lang: req.lang });
-    const fname = album.title.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'album';
+    const data = await loadExport(req);
+    if (!data) return res.status(404).render('view-layout', { page: 'view-error', title: '404', message: req.t('not_found') });
+    const { fname } = data;
+    const { entries, size } = await prepareAlbumHTML(data);
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${fname}-html.zip"`);
     res.setHeader('Content-Length', size);
