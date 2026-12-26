@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="<%= lang %>">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title><%= album.title %> · Legado Vivo</title>
+<style>
+:root{--deep:<%= theme.deep %>;--ink:#30271f;--accent:<%= theme.accent %>;--soft:<%= theme.soft %>;--gold:#ac833f;--paper:#fffdf8;--muted:#746554;--line:#d9c8ab;--ui:system-ui,sans-serif;--bound:min(850px,100% - 28px)}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 50% 15%,#ffffff10,transparent 70%),var(--deep);background-attachment:fixed;color:var(--ink);font:18px/1.56 Georgia,serif}
+button,select{font:inherit;cursor:pointer}
+button{border:0;background:none;color:inherit;padding:0}
+a{color:var(--deep);text-underline-offset:4px}
+:focus-visible{outline:3px solid #ce9c35;outline-offset:3px}
+button:disabled{opacity:.38;cursor:default}
+header,nav{margin:auto;width:var(--bound);display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--soft);font:500 14px var(--ui)}
+header{min-height:60px}
+.brand{font:normal 21px Georgia;white-space:nowrap;letter-spacing:.015em}
+.brand b{font-weight:400;color:#ead4a1;padding-right:6px}
+.pick{position:relative;display:flex;align-items:center;gap:8px;padding:9px 14px;border:1px solid #ffffff55;border-radius:25px}
+select{position:absolute;inset:0;opacity:0;width:100%;height:100%;font-size:16px}
+.pick:focus-within{outline:2px solid #eed59e}
+main{margin:auto;width:min(780px,100% - 28px)}
+.page{background:var(--paper);position:relative;min-height:calc(100vh - 144px);min-height:calc(100svh - 144px);padding:clamp(16px,4vw,38px) clamp(18px,5vw,60px) 52px;box-shadow:0 10px 36px #0003;border-top:5px solid var(--accent);overflow-wrap:anywhere;margin-bottom:20px}
+.reader .page{margin-bottom:0}
+.reader .page:not(.active){display:none}
+.reader .active{animation:enter .22s ease-out}
+@keyframes enter{from{opacity:.6;transform:translateY(4px)}}
+.folio{position:absolute;bottom:14px;left:0;width:100%;font:12px var(--ui);color:var(--muted);text-align:center;letter-spacing:.1em}
+.folio:before,.folio:after{content:"";display:inline-block;width:30px;height:1px;vertical-align:middle;background:var(--line);margin:0 10px}
+.cover{border:0;display:flex;align-items:center;justify-content:center;text-align:center;background:var(--soft);padding:54px 9%;color:var(--deep)}
+.cover:before,.cover:after{content:"";border:1px solid var(--gold);position:absolute;inset:14px;pointer-events:none}
+.cover:after{inset:19px;opacity:.4}
+.cover-inner{width:100%}
+.ornament{width:min(290px,85%);height:auto;display:block;margin:0 auto clamp(16px,4vh,42px);color:var(--accent)}
+h1,h2,h3,p,figure{margin:0}
+h1{font:normal clamp(37px,5.5vw,66px)/1.08 Georgia;letter-spacing:-.025em;margin:20px auto;text-wrap:balance}
+h2{font:normal clamp(26px,3vw,36px)/1.12 Georgia;color:var(--deep);margin:7px 0 10px;text-wrap:balance}
+h3{font-size:20px;color:var(--deep);margin-top:18px}
+.eyebrow,figcaption,.meta,.notice,.file,.running{font:500 14px/1.5 var(--ui);color:var(--muted)}
+.eyebrow{font-size:11px;letter-spacing:.19em;color:var(--accent);text-transform:uppercase;font-weight:650}
+.cover .eyebrow{letter-spacing:.28em;font-size:12px}
+.by{font-style:italic;font-size:20px;margin-bottom:8px}
+.rule{display:flex;align-items:center;justify-content:center;gap:12px;margin:23px auto;color:var(--gold);font:16px Georgia}
+.rule:before,.rule:after{content:"";width:64px;background:var(--gold);height:1px}
+.begin{border-radius:36px;margin-top:clamp(22px,4vh,44px);padding:12px 26px;background:var(--deep);color:var(--soft);font:600 15px var(--ui)}
+.running{font:italic 15px Georgia;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:18px;text-align:right}
+.prose{white-space:pre-wrap;margin:16px 0 0}
+.story h2{text-align:center;margin-top:10%}
+.story .prose{font-size:clamp(18px,2vw,21px);line-height:1.73}
+.story .prose:first-letter{font-size:3.35em;line-height:.9;float:left;margin:6px 8px 0 0;color:var(--accent)}
+figure{margin:6px auto 16px;text-align:center}
+video,img{display:block;max-width:100%;max-height:var(--height,clamp(250px,42vh,510px));margin:auto;object-fit:contain}
+video{background:#151512;width:100%;aspect-ratio:16/9}
+.enlarge{display:block;margin:auto;cursor:zoom-in;max-width:100%}
+img{box-shadow:0 0 0 3px var(--paper),0 0 0 4px var(--line)}
+figcaption{font-size:12px;margin:8px 0 0}
+audio{width:100%;margin-top:12px}
+.gallery{--height:clamp(190px,calc(50vh - 178px),420px)}
+.gallery h2{font-size:clamp(23px,3vw,29px);margin-bottom:18px}
+.solo{--height:clamp(280px,calc(100vh - 360px),780px)}
+.notice{color:var(--accent);padding:16px 0}
+nav{display:none;position:sticky;bottom:0;padding:13px 0 max(13px,env(safe-area-inset-bottom));min-height:76px;background:var(--deep);width:100%;justify-content:center;z-index:2}
+.reader nav{display:flex}
+nav button{border:1px solid #ffffff66;border-radius:30px;min-width:112px;padding:11px 16px;line-height:20px}
+nav button:enabled:hover,.pick:hover{background:#ffffff1c}
+#count{min-width:min(28vw,205px);text-align:center;font-variant-numeric:tabular-nums}
+progress{position:absolute;top:0;height:3px;width:min(780px,100% - 28px);border:0;appearance:none;background:#ffffff30;color:#e7c381}
+progress::-webkit-progress-bar{background:#ffffff30}progress::-webkit-progress-value{background:#e7c381}
+dialog{background:transparent;border:0;padding:0;max-width:100vw;max-height:100vh;margin:auto;cursor:zoom-out}
+dialog::backdrop{background:#090908f2}
+dialog img{max-height:92vh;max-width:96vw;box-shadow:none}
+dialog button{position:fixed;right:15px;top:15px;width:46px;height:46px;border-radius:50%;background:#17191cd9;color:white;font:28px var(--ui)}
+@media(max-width:560px){:root{--bound:calc(100% - 24px)}main{width:calc(100% - 16px)}header{min-height:54px}.brand{font-size:18px}.page{font-size:17px}.cover{padding:56px 30px}nav{gap:7px}nav button{min-width:auto;padding:10px 12px;font-size:13px}#count{font-size:13px}.meta{font-size:13px}.eyebrow{letter-spacing:.13em}.running{text-align:center}.gallery{--height:clamp(170px,calc(50svh - 177px),350px)}.solo{--height:60svh}}
+@media(prefers-reduced-motion:reduce){.reader .active{animation:none}}
+@media print{header,.reader nav,.begin,dialog{display:none}.reader .page:not(.active),.page{display:block;break-before:page;box-shadow:none;min-height:auto}.cover{break-before:auto}body{background:white}}
+</style>
+</head>
+<body>
+<header>
+<span class="brand"><b aria-hidden="true">✧</b>Legado Vivo</span>
+<label class="pick"><span aria-hidden="true">☰</span> <%= en ? 'Contents' : 'Índice' %>
+<select id="index" aria-label="<%= w.contents %>">
+<% pages.forEach((p,i)=>{ %><option value="<%= i %>"><%= i+1 %> · <%= p.title %></option><% }) %>
+</select></label>
+</header>
+<main>
+<% pages.forEach((p,i)=>{ %>
+<article id="p<%= i+1 %>" class="page <%= p.type %>" aria-label="<%= p.title %>">
+<% if (!i) { %>
+<div class="cover-inner">
+<svg class="ornament" viewBox="0 0 310 76" aria-hidden="true" fill="none">
+<defs><path id="spark" d="M0-18Q2-2 13 0Q2 2 0 18Q-2 2-13 0Q-2-2 0-18Z" fill="currentColor"/>
+<g id="branch" stroke="currentColor" stroke-linecap="round" stroke-width="1.3">
+<path d="M130 60Q70 63 12 24"/>
+<% for(let k=0;k<7;k++){ %><g transform="translate(<%= 27+14*k %>,<%= 33+7*k-.53*k*k %>) rotate(<%= -21-4*k %>)"><path d="M0 0Q-10-8-6-23Q2-11 0 0ZM0 0Q-11 4-20 0Q-12 12 0 0Z"/></g><% } %>
+<circle cx="76" cy="30" r="3" fill="currentColor"/><circle cx="85" cy="25" r="2" fill="currentColor"/>
+</g></defs>
+<g stroke="#ac833f" stroke-width="1"><path d="M131 37L155 6L179 37L155 68Z"/></g>
+<use href="#spark" x="155" y="37"/><use href="#branch"/><use href="#branch" transform="translate(310 0) scale(-1 1)"/>
+</svg>
+<p class="eyebrow"><%= family.name %></p>
+<h1><%= album.title %></h1><div class="rule" aria-hidden="true">◆</div>
+<% if (album.author_name) { %><p class="by"><%= w.by %> <%= album.author_name %></p><% } %>
+<p class="meta"><%= date %> · <%= total %> <%= total===1 ? (en?'memory':'recuerdo') : (en?'memories':'recuerdos') %></p>
+<% if (pages.length>1) { %><button id="begin" class="begin"><%= en?'Open album':'Abrir álbum' %> &nbsp; →</button><% } %>
+</div>
+<% } else { %>
+<div class="running"><%= album.title %></div>
+<% if (p.type==='story') { %><h2><%= p.title %></h2><div class="rule" aria-hidden="true">◆</div><% } %>
+<%- p.content %>
+<div class="folio" aria-hidden="true"><%= i+1 %></div>
+<% } %>
+</article>
+<% }) %>
+</main>
+<nav aria-label="<%= en?'Album pages':'Páginas del álbum' %>">
+<progress id="bar" value="1" max="<%= pages.length %>"></progress>
+<button id="prev">← <%= en?'Previous':'Anterior' %></button>
+<span id="count" role="status" aria-live="polite"></span>
+<button id="next"><%= en?'Next':'Siguiente' %> →</button>
+</nav>
+<dialog id="zoom" aria-label="<%= en?'Enlarged photo':'Foto ampliada' %>"><button aria-label="<%= en?'Close':'Cerrar' %>">×</button></dialog>
+<script>
+(() => {
+  const id = name => document.getElementById(name);
+  const pages = Array.from(document.querySelectorAll('main > article'));
+  let current = 0, touch;
+  const zoom = id('zoom');
+  function openPage(i) {
+    if (!(i >= 0 && i < pages.length) || zoom.open) return;
+    const old = pages[current];
+    old.querySelectorAll('audio,video').forEach(el => el.pause());
+    old.classList.remove('active');
+    current = i;
+    pages[i].classList.add('active');
+    id('prev').disabled = !i;
+    id('next').disabled = i === pages.length - 1;
+    id('index').value = String(i);
+    id('count').textContent = '<%= en?"Page":"Página" %> ' + (i+1) + ' / ' + pages.length;
+    id('bar').value = i + 1;
+    window.scrollTo(0,0);
+  }
+  id('index').onchange = e => openPage(Number(e.target.value));
+  id('prev').onclick = () => openPage(current-1);
+  id('next').onclick = () => openPage(current+1);
+  if (id('begin')) id('begin').onclick = () => openPage(1);
+  document.addEventListener('keydown', e => {
+    if (zoom.open || e.altKey || e.metaKey || e.ctrlKey || e.target.closest('select,audio,video')) return;
+    const to = {ArrowLeft:current-1,ArrowRight:current+1,Home:0,End:pages.length-1}[e.key];
+    if (Number.isInteger(to)) { e.preventDefault(); openPage(to); }
+  });
+  document.addEventListener('play', e => {
+    pages[current].querySelectorAll('audio,video').forEach(el => { if (el!==e.target) el.pause(); });
+  },true);
+  document.addEventListener('touchstart', e => {
+    touch = e.touches.length === 1 && !e.target.closest('audio,video,select,dialog') ? e.touches[0] : null;
+  },{passive:true});
+  document.addEventListener('touchend', e => {
+    if (!touch || e.touches.length) return;
+    const dx=e.changedTouches[0].clientX-touch.clientX, dy=e.changedTouches[0].clientY-touch.clientY;
+    touch=null;
+    if (Math.abs(dx)>65 && Math.abs(dx)>2*Math.abs(dy)) openPage(current+(dx<0?1:-1));
+  },{passive:true});
+  document.querySelectorAll('.enlarge').forEach(btn => btn.onclick = () => {
+    const img = btn.querySelector('img').cloneNode();
+    img.loading='eager';
+    zoom.appendChild(img);
+    zoom.showModal();
+  });
+  zoom.onclick = () => zoom.close();
+  zoom.onclose = () => zoom.querySelector('img')?.remove();
+  openPage(0);
+  document.body.classList.add('reader');
+})();
+</script>
+</body></html>

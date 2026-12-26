@@ -106,6 +106,25 @@ test('11 memories, 32 photos and 7 clips survive PDF, streamed ZIP and MP4 expor
   assert.equal((html.match(/src="medios\/foto-/g)||[]).length,32);
   assert.equal((html.match(/src="medios\/video-/g)||[]).length,7);
   console.log('ZIP bytes, ms',zip.length,Date.now()-start);
+  const single=await fetch(url+'download-html?single=1');
+  assert.equal(single.status,200);
+  assert.match(single.headers.get('content-type'),/^text\/html/);
+  // Inspect the stream incrementally, without building a second copy of a large album.
+  let received=0, tail='', count=0, pics=0, movies=0;
+  for await (const data of single.body) {
+    received+=data.length;
+    const part=tail+Buffer.from(data).toString('latin1');
+    assert(!part.includes('src="medios/'));
+    const hits=token=>part.split(token).length-tail.split(token).length;
+    count+=hits('<article id=');
+    pics+=hits('src="data:image/jpeg;base64,');
+    movies+=hits('src="data:video/mp4;base64,');
+    tail=part.slice(-64);
+  }
+  assert.equal(received,Number(single.headers.get('content-length')));
+  assert.deepEqual([count,pics,movies],[28,32,7]);
+  assert(tail.includes('</html>'));
+  console.log('Standalone HTML bytes, pages, photos, videos',received,count,pics,movies);
   assert.equal((await fetch(url+'movie',{method:'POST'})).status,403);
   const post={method:'POST',headers:{'X-Legado-Export':'movie'}};
   const job=await (await fetch(url+'movie',post)).json();

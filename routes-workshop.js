@@ -5,7 +5,7 @@ const { canWrite, requireAdmin } = require('./mw');
 const { generateAlbumPDF } = require('./pdfgen');
 const { buildAlbumMarkdown, albumMarkdownName } = require('./album-markdown');
 const { THEME_IDS } = require('./album-themes');
-const { prepareAlbumHTML, albumZip } = require('./album-html');
+const { prepareAlbumHTML, albumZip, standaloneHTML } = require('./album-html');
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 
@@ -266,6 +266,15 @@ router.get('/:aid/download-html', async (req, res, next) => {
     if (!data) return res.status(404).render('view-layout', { page: 'view-error', title: '404', message: req.t('not_found') });
     const { fname } = data;
     const { entries, size } = await prepareAlbumHTML(data);
+    if (req.query.single === '1') {
+      const html = standaloneHTML(entries);
+      res.set('Cache-Control', 'private, no-store');
+      res.set('X-Content-Type-Options','nosniff');
+      res.attachment(fname + '.html').type('text/html; charset=utf-8');
+      res.set('Content-Length', String(html.length));
+      await pipeline(Readable.from(html.stream(), { objectMode: false }), res);
+      return;
+    }
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${fname}-html.zip"`);
     res.setHeader('Content-Length', size);

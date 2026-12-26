@@ -7,7 +7,8 @@
   <p>
     <a class="btn" href="/families/<%= family.id %>/workshop/<%= album.id %>/download"><%= t('download_pdf') %></a>
     <a class="btn" download href="/families/<%= family.id %>/workshop/<%= album.id %>/download-md"><%= t('download_md') %></a>
-    <a class="btn" href="/families/<%= family.id %>/workshop/<%= album.id %>/download-html"><%= t('download_html') %> (ZIP)</a>
+    <a class="btn" href="/families/<%= family.id %>/workshop/<%= album.id %>/download-html?single=1"><%= english ? 'Download complete HTML' : 'Descargar HTML completo' %></a>
+    <a class="btn small ghost" href="/families/<%= family.id %>/workshop/<%= album.id %>/download-html"><%= english ? 'Download ZIP' : 'Descargar ZIP' %></a>
     <% if (hasMedia) { %>
     <button type="button" class="btn" id="makeMovie" data-endpoint="/families/<%= family.id %>/workshop/<%= album.id %>/movie"><%= english ? 'Create MP4' : 'Generar MP4' %></button>
     <% } %>
@@ -22,7 +23,7 @@
   </p>
 </div>
 <p class="muted"><%= memCount === 1 ? t('one_memory') : t('memories_count', { n: memCount }) %></p>
-<p class="muted small"><%= english ? 'Extract the entire ZIP. Keep the medios folder next to album.html.' : 'Extrae todo el ZIP. Conserva la carpeta medios junto a album.html.' %></p>
+<p class="muted small"><%= english ? 'Open the complete HTML in your browser to turn pages and play videos offline. For separate files, extract the ZIP.' : 'Abre el HTML completo en tu navegador para pasar las páginas y reproducir los videos sin conexión. Si quieres los archivos por separado, extrae el ZIP.' %></p>
 <% if (hasMedia) { %>
 <div class="card">
   <strong><%= english ? 'Album movie' : 'Película del álbum' %></strong>

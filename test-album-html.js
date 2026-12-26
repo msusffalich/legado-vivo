@@ -59,7 +59,7 @@ test('HTML export covers legacy/current albums, galleries, media and access cont
     if (sql.includes('FROM albums')) return { rows: albums[params[0]] && Number(params[1]) === 2 ? [albums[params[0]]] : [] };
     if (sql.includes('SELECT * FROM memories WHERE id = ANY')) {
       assert.match(sql, /family_id=\$2/); assert.equal(params[1], 2);
-      return { rows: params[0].includes(11) ? [{ ...memory }] : [{ id: 12, family_id: 2, title: 'Archivo ausente', photo_path: '/uploads/missing.jpg' }] };
+      return { rows: params[0].includes(11) ? [{ ...memory }, { id: 77, family_id: 3, title: 'Excluded foreign memory' }] : [{ id: 12, family_id: 2, title: 'Archivo ausente', photo_path: '/uploads/missing.jpg' }] };
     }
     if (sql.includes('FROM memory_photos')) return { rows: params[0].includes(11) ? [
       { memory_id: 11, photo_path: '/uploads/first.jpg' }, { memory_id: 11, photo_path: '/uploads/second.jpg' },
@@ -96,10 +96,27 @@ test('HTML export covers legacy/current albums, galleries, media and access cont
       assert.match(html, /data:video\/mp4;base64,/); assert.match(html, /data:audio\/mpeg;base64,/);
       assert.match(html, /&lt;script&gt;never execute&lt;\/script&gt;/);
       assert.equal(entries.get('medios/archivo-0001.txt').toString(), 'Original document');
-      assert(!html.includes('77')); // Foreign-family memory is not resolved.
+      // Check the actual foreign title. Digits can occur in media, styles or dates.
+      assert(!html.includes('Excluded foreign memory'));
+      assert.equal((html.match(/<article id=/g) || []).length, id === 2 ? 5 : 4);
+      assert.match(html,/id="next"/);
+      assert.match(html,/id="prev"/);
+      assert.match(html,/id="index"/);
       if (id === 2) { assert.match(html, /Historia intermedia/); assert.match(html, /lang="en"/); }
       if (id === 1) fs.writeFileSync(path.join(uploadDir, 'verified.zip'), bytes);
     }
+    const single = await request('/2/workshop/1/download-html?single=1');
+    assert.equal(single.status,200);
+    assert.match(single.headers.get('content-type'),/^text\/html/);
+    assert.match(single.headers.get('content-disposition'),/attachment;.*\.html"/);
+    const standalone = await single.text();
+    assert.equal(Buffer.byteLength(standalone),Number(single.headers.get('content-length')));
+    assert(!standalone.includes('Excluded foreign memory'));
+    assert.doesNotMatch(standalone,/(?:src|href)="medios\//);
+    assert.match(standalone,/data:application\/octet-stream;base64,T3JpZ2luYWwgZG9jdW1lbnQ=/);
+    assert.match(standalone,/data:audio\/mpeg;base64,/);
+    assert.equal((await request('/3/workshop/1/download-html?single=1')).status,403);
+    assert.equal((await request('/2/workshop/1/download-html?single=1',false)).status,302);
     const missing = await request('/2/workshop/3/download-html');
     assert.equal(missing.status, 200);
     assert.match(unzipStored(Buffer.from(await missing.arrayBuffer())).get('album.html').toString(), /Archivo no disponible/);
@@ -111,7 +128,8 @@ test('HTML export covers legacy/current albums, galleries, media and access cont
       t: key => t('es', key), fmtDate: String, fmtMemDate: String,
     }, { filename: path.resolve('view-album-show.ejs') });
     assert.match(rendered, /\/workshop\/1\/download-html/);
-    assert.match(rendered, /Descargar HTML/);
+    assert.match(rendered, /Descargar HTML completo/);
+    assert(rendered.includes('download-html?single=1'));
     assert.equal(writes.length, 0);
     console.log('ZIP fixture:', path.join(uploadDir, 'verified.zip'));
   } finally {

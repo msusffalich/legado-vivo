@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
-const { paths, localFile } = require('./album-media');
+const ejs = require('ejs');
+const { visuals, localFile } = require('./album-media');
 const { themeOf } = require('./album-themes');
 
 const escapeHtml = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c =>
@@ -95,7 +96,7 @@ async function prepareAlbumHTML({ family, album, items, lang = 'es', uploadDir }
   lang = lang === 'en' ? 'en' : 'es';
   const w = WORDS[lang], e = escapeHtml;
   let embeddedBytes = 0;
-  const entries = [], copied = new Map(), notes = [], sections = [], toc = [];
+  const entries = [], copied = new Map(), notes = [], pages = [];
   const allowed = new Set(['.jpg','.jpeg','.png','.webp','.gif','.avif','.heic','.mp4','.m4v','.mov','.webm','.ogv','.avi','.mkv','.mp3','.wav','.m4a','.ogg','.oga','.aac','.flac','.pdf','.txt','.md','.docx']);
   async function mediaFile(value, kind) {
     try {
@@ -128,59 +129,68 @@ async function prepareAlbumHTML({ family, album, items, lang = 'es', uploadDir }
       throw err;
     }
   }
+  const memories = items.filter(it => it.kind === 'memory' && it.memory && String(it.memory.family_id) === String(family.id));
+  const total = memories.length;
+  const en = lang === 'en';
+  const page = (type, title, content) => pages.push({type, title, content});
+  page('cover', en ? 'Cover' : 'Portada', '');
+  if (album.narrative && album.narrative.trim()) {
+    page('story', w.narrative, textBlock(album.narrative));
+  }
+  async function display(m, title, kind, value, index) {
+    const src = await mediaFile(value, kind);
+    const label = e(w[kind] + (index ? ' ' + index : ''));
+    if (!src) {
+      const original = externalUrl(m[kind + '_url']);
+      const warning = title + ' — ' + w[kind] + ' · ' + w.missing;
+      notes.push(warning);
+      return `<p class="notice">${label} · ${e(w.missing)}${original ? ' <a target="_blank" rel="noopener noreferrer" href="' + e(original) + '">' + e(w.external) + '</a>' : ''}</p>`;
+    }
+    if (kind === 'document') return `<p><a class="file" download="${e(path.basename(src))}" href="${src}">${e(w.document)} · ${e(m.doc_name || w.open)}</a></p>`;
+    if (kind === 'audio') return `<audio controls preload="none" aria-label="${label}" src="${src}"></audio>`;
+    const alt = e(title) + ' · ' + label;
+    const content = kind === 'photo'
+      ? `<button class="enlarge" aria-label="${en ? 'Enlarge' : 'Ampliar'} · ${alt}"><img alt="${alt}" loading="lazy" src="${src}"></button>`
+      : `<video controls playsinline preload="metadata" aria-label="${alt}" src="${src}"></video>`;
+    return `<figure>${content}<figcaption>${label}</figcaption></figure>`;
+  }
   let number = 0;
   for (const item of items) {
-    const anchor = `bloque-${sections.length + 1}`;
     if (item.kind === 'story') {
-      toc.push(`<a href="#${anchor}">${e(item.title || w.story)}</a>`);
-      sections.push(`<section class="story panel" id="${anchor}"><p class="eyebrow">${e(w.story)}</p><h2>${e(item.title || w.story)}</h2>${textBlock(item.text)}</section>`);
+      page('story', item.title || w.story, textBlock(item.text));
       continue;
     }
     const m = item.memory;
-    // Defense in depth: never package media from another family.
     if (!m || String(m.family_id) !== String(family.id)) continue;
     number++;
-    const title = m.title || `${w.memory} ${number}`;
-    const media = [];
-    const photoPaths = paths(m, 'photo');
-    const videoPaths = paths(m, 'video');
-    for (const [kind, field, remote] of [
-      ['photo','photo_path','photo_url'], ['video','video_path','video_url'],
-      ['audio','audio_path',null], ['document','doc_path',null],
-    ]) {
-      const values = kind === 'photo' ? (photoPaths.length ? photoPaths : [null]) : kind === 'video' ? (videoPaths.length ? videoPaths : [null]) : [m[field]];
-      for (const value of values) {
-      const src = await mediaFile(value, kind);
-      const original = remote ? externalUrl(m[remote]) : '';
-      if (src) {
-        if (kind === 'photo') media.push(`<figure><img src="${src}" alt="${e(title)}" loading="eager"></figure>`);
-        else if (kind === 'video') media.push(`<figure><video controls playsinline preload="metadata" aria-label="${e(title)}" src="${src}"></video><figcaption>${e(w.video)}</figcaption></figure>`);
-        else if (kind === 'audio') media.push(`<figure><audio controls preload="metadata" aria-label="${e(title)}" src="${src}"></audio><figcaption>${e(w.audio)}</figcaption></figure>`);
-        else media.push(`<p><a class="file-link" href="${src}" download>${e(w.document)}: ${e(m.doc_name || w.open)}</a></p>`);
-      } else if (value || (remote && m[remote])) {
-        const warning = `${title} — ${w[kind]}: ${w.missing}`;
-        notes.push(warning);
-        media.push(`<p class="notice">${e(w[kind])}: ${e(w.missing)}.${original ? ` <a href="${e(original)}" target="_blank" rel="noopener noreferrer">${e(w.external)}</a>` : ''}</p>`);
-      }
-      }
+    const title = m.title || w.memory + ' ' + number;
+    const frames = [];
+    for (const asset of visuals(m)) frames.push(await display(m, title, asset.kind, asset.value, asset.index));
+    const extras = [];
+    for (const kind of ['photo','video']) {
+      if (m[kind + '_url'] && !m[kind + '_path'] && !m[kind + '_paths']?.length)
+        extras.push(await display(m, title, kind, null));
     }
+    if (m.audio_path) extras.push(await display(m, title, 'audio', m.audio_path));
+    if (m.doc_path) extras.push(await display(m, title, 'document', m.doc_path));
     const meta = [dateLabel(m.memory_date, lang, m.date_precision === 'approx'), m.place].filter(Boolean).join(' · ');
-    toc.push(`<a href="#${anchor}">${number}. ${e(title)}</a>`);
-    sections.push(`<article class="panel" id="${anchor}"><p class="eyebrow">${e(w.memory)} ${number}</p><h2>${e(title)}</h2><p class="meta">${e(meta)}</p>${m.people_names ? `<p class="meta">${e(w.people)}: ${e(m.people_names)}</p>` : ''}${media.join('\n')}${textBlock(m.story)}${m.transcription ? `<details><summary>${e(w.transcript)}</summary>${textBlock(m.transcription)}</details>` : ''}${m.doc_text ? `<details><summary>${e(w.documentText)}</summary>${textBlock(m.doc_text)}</details>` : ''}${m.ai_comment ? `<aside class="note"><h3>${e(w.ai)}</h3>${textBlock(m.ai_comment)}</aside>` : ''}<a class="back" href="#portada">↑ ${e(w.top)}</a></article>`);
+    const caption = `<p class="eyebrow">${e(w.memory)} ${number} ${en ? 'of' : 'de'} ${total}</p><h2>${e(title)}</h2>`;
+    const detail = (key, value) => value ? `<h3>${e(w[key])}</h3>${textBlock(value)}` : '';
+    page('memory', title, (frames[0] || '') + caption +
+      `<p class="meta">${e(meta)}</p>` +
+      (m.people_names ? `<p class="meta">${e(w.people)} · ${e(m.people_names)}</p>` : '') +
+      extras.join('') + textBlock(m.story) + detail('transcript',m.transcription) +
+      detail('documentText',m.doc_text) + detail('ai',m.ai_comment));
+    // Follow drawMemory in pdfgen: lead frame and narrative, then pairs in order.
+    for (let i=1; i<frames.length; i+=2) {
+      const pair = frames.slice(i,i+2);
+      page(pair.length === 1 ? 'gallery solo' : 'gallery', title, caption + pair.join(''));
+    }
   }
   const theme = themeOf(album.theme);
-  const html = `<!doctype html>
-<html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>${e(album.title)} · Legado Vivo</title>
-<style>
-:root{--accent:${theme.accent};--soft:${theme.soft};--deep:${theme.deep};color-scheme:light}
-*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:#f5f2ed;color:#2b2925;font:18px/1.7 Georgia,'Times New Roman',serif}a{color:var(--deep);text-underline-offset:4px}a:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:5px}h1,h2,h3{line-height:1.18;overflow-wrap:anywhere}h1{font-size:clamp(2.4rem,7vw,4.8rem);margin:.4em 0}h2{font-size:clamp(1.6rem,4vw,2.5rem);margin:.4em 0}h3{font-size:1.2rem}.cover{min-height:65vh;display:grid;place-content:center;text-align:center;background:var(--soft);color:var(--deep);padding:64px 24px;border-top:10px solid var(--accent);border-bottom:1px solid #d7cbb9}.cover-inner{max-width:900px;margin:auto}.eyebrow{font:700 12px/1.5 system-ui,sans-serif;text-transform:uppercase;letter-spacing:.17em;color:var(--deep)}.meta{font:15px/1.65 system-ui,sans-serif;color:#62594e}.wrapper{width:min(900px,100% - 32px);margin:32px auto}.panel{background:#fff;border:1px solid #e4dccf;border-radius:16px;padding:clamp(20px,5vw,52px);margin:26px 0;box-shadow:0 8px 30px #35200e08}.story{background:var(--soft);border-left:5px solid var(--accent)}.prose{white-space:pre-wrap;overflow-wrap:anywhere;margin:24px 0}.prose:first-letter{font-size:1.35em}.contents{font-family:system-ui,sans-serif}.contents a{display:block;padding:9px 0;border-bottom:1px solid #eee5d9;overflow-wrap:anywhere}figure{margin:28px 0}img,video{display:block;width:100%;max-height:75vh;object-fit:contain;border-radius:10px}video{background:#181818;aspect-ratio:16/9}audio{width:100%}figcaption,.back,.file-link{font:14px/1.7 system-ui,sans-serif}figcaption{padding:8px 0}.notice,.note{padding:18px;border-left:3px solid var(--accent);background:var(--soft);font:15px/1.7 system-ui,sans-serif;overflow-wrap:anywhere}details{margin:20px 0}summary{cursor:pointer;font-family:system-ui,sans-serif}.back{display:inline-block;margin-top:20px}footer{text-align:center;padding:24px;font:14px/1.7 system-ui,sans-serif;color:#62594e}footer p{margin:8px 0}@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}@media print{body{background:#fff}.cover{min-height:0}.panel{break-inside:avoid;box-shadow:none}.contents,.back{display:none}}
-</style></head><body>
-<header class="cover" id="portada"><div class="cover-inner"><p class="eyebrow">Legado Vivo · ${e(w.album)}</p><p>${e(family.name)}</p><h1>${e(album.title)}</h1>${album.author_name ? `<p>${e(w.by)} ${e(album.author_name)}</p>` : ''}<p class="meta">${e(dateLabel(album.created_at, lang))} · ${number} ${lang === 'en' ? (number === 1 ? 'memory' : 'memories') : (number === 1 ? 'recuerdo' : 'recuerdos')}</p></div></header>
-<main class="wrapper">${album.narrative ? `<section class="panel"><p class="eyebrow">${e(w.narrative)}</p>${textBlock(album.narrative)}</section>` : ''}
-<nav class="panel contents" aria-label="${e(w.contents)}"><h2>${e(w.contents)}</h2>${toc.join('\n')}</nav>
-${sections.join('\n')}
-${notes.length ? `<section class="panel"><h2>${e(w.notes)}</h2><ul>${notes.map(n=>`<li>${e(n)}</li>`).join('')}</ul></section>` : ''}
-</main><footer><strong>Legado Vivo</strong><p>${e(w.help)}</p><p>${e(w.offline)}</p><p>${e(w.playback)}</p></footer></body></html>`;
+  const html = await ejs.renderFile(path.join(__dirname, 'album-reader.ejs'), {
+    theme, pages, album, family, lang, en, w, total, date: dateLabel(album.created_at,lang)
+  });
   const instructions = `${album.title}\n\n${w.help}\n\n${w.offline}\n${w.playback}\n` + (notes.length ? `\n${w.notes}:\n${notes.join('\n')}\n` : '');
   entries.unshift({ name: 'album.html', data: Buffer.from(html, 'utf8') }, { name: 'LEEME-README.txt', data: Buffer.from(instructions, 'utf8') });
   // ZIP32 has a 4 GiB boundary. Fail before sending headers, rather than corrupting a download.
@@ -244,4 +254,48 @@ async function* albumZip(entries) {
   yield end;
 }
 
-module.exports = { prepareAlbumHTML, albumZip };
+// Only replace generated media attributes. User text is HTML-escaped before rendering.
+// Calculate Content-Length first, then encode one file at a time with backpressure.
+function standaloneHTML(entries) {
+  const files = new Map(entries.filter(x => x.path).map(x => [x.name, x]));
+  const html = entries[0].data.toString('utf8');
+  const chunks = [];
+  let pos = 0, length = 0;
+  function literal(value) {
+    const bytes = Buffer.from(value);
+    length += bytes.length;
+    chunks.push(bytes);
+  }
+  for (const match of html.matchAll(/ (?:src|href)="(medios\/[a-z]+-\d+\.[a-z0-9]+)"/g)) {
+    const file = files.get(match[1]);
+    if (!file) throw new Error('Missing album asset');
+    const mime = file.name.startsWith('medios/video-') ? 'video/mp4'
+      : file.name.startsWith('medios/foto-') ? 'image/jpeg'
+      : file.name.startsWith('medios/audio-') ? 'audio/mpeg' : 'application/octet-stream';
+    const start = match.index + match[0].indexOf(match[1]);
+    literal(html.slice(pos, start) + 'data:' + mime + ';base64,');
+    length += 4 * Math.ceil(file.size / 3);
+    chunks.push(file);
+    pos = start + match[1].length;
+  }
+  literal(html.slice(pos));
+  async function* stream() {
+    for (const part of chunks) {
+      if (Buffer.isBuffer(part)) { yield part; continue; }
+      let left = Buffer.alloc(0), bytes = 0;
+      for await (const data of fs.createReadStream(part.path, { highWaterMark: 96 * 1024 })) {
+        bytes += data.length;
+        if (bytes > part.size) throw new Error('Album asset changed');
+        const buf = left.length ? Buffer.concat([left,data]) : data;
+        const end = buf.length - buf.length % 3;
+        if (end) yield Buffer.from(buf.toString('base64',0,end),'ascii');
+        left = buf.subarray(end);
+      }
+      if (bytes !== part.size) throw new Error('Album asset changed');
+      if (left.length) yield Buffer.from(left.toString('base64'),'ascii');
+    }
+  }
+  return { length, stream };
+}
+
+module.exports = { prepareAlbumHTML, albumZip, standaloneHTML };
