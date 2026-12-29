@@ -6,7 +6,7 @@ const os = require('node:os');
 const { spawn, execFile } = require('node:child_process');
 const probe = require('node:util').promisify(execFile);
 const ejs = require('ejs');
-const { visuals, localFile } = require('./album-media');
+const { visuals, localFile, memoryDateLabel } = require('./album-media');
 const { themeOf } = require('./album-themes');
 
 const escapeHtml = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c =>
@@ -136,6 +136,13 @@ async function prepareAlbumHTML({ family, album, items, lang = 'es', uploadDir }
   lang = lang === 'en' ? 'en' : 'es';
   const w = WORDS[lang], e = escapeHtml;
   let embeddedBytes = 0;
+  // Inline data is rendered once per occurrence, even when conversion is cached.
+  function reserveEmbedded(bytes) {
+    embeddedBytes += bytes;
+    if (embeddedBytes > 120 * 1024 * 1024) {
+      throw Object.assign(new Error('Embedded album too large'), { code: 'ALBUM_TOO_LARGE' });
+    }
+  }
   const entries = [], copied = new Map(), notes = [], pages = [];
   const allowed = new Set(['.jpg','.jpeg','.png','.webp','.gif','.avif','.heic','.mp4','.m4v','.mov','.webm','.ogv','.avi','.mkv','.mp3','.wav','.m4a','.ogg','.oga','.aac','.flac','.pdf','.txt','.md','.docx']);
   async function mediaFile(value, kind) {
@@ -143,7 +150,11 @@ async function prepareAlbumHTML({ family, album, items, lang = 'es', uploadDir }
       const source = await localFile(value, uploadDir);
       if (!source) return null;
       const key = source + ':' + kind;
-      if (copied.has(key)) return copied.get(key);
+      if (copied.has(key)) {
+        const hit = copied.get(key);
+        reserveEmbedded(hit.bytes);
+        return hit.value;
+      }
       const stat = await fs.promises.stat(source);
       if (!stat.isFile()) return null;
       await fs.promises.access(source, fs.constants.R_OK);
@@ -152,24 +163,27 @@ async function prepareAlbumHTML({ family, album, items, lang = 'es', uploadDir }
       const ready = { photo: '.view.jpg', video: '.view.mp4', audio: '.view.mp3' };
       if (kind !== 'document' && !source.toLowerCase().endsWith(ready[kind]) && !await portableMedia(source, kind)) {
         const converted = await convertMedia(source, kind).catch(err => { if (err.code !== 'ALBUM_TOO_LARGE') err.code = 'MEDIA_CONVERSION_FAILED'; throw err; });
-        embeddedBytes += converted.data.length;
-        if (embeddedBytes > 120 * 1024 * 1024) { const err = new Error('Embedded album too large'); err.code = 'ALBUM_TOO_LARGE'; throw err; }
-        const uri = 'data:' + converted.mime + ';base64,' + converted.data.toString('base64');
-        copied.set(key, uri);
+        const prefix = 'data:' + converted.mime + ';base64,';
+        const bytes = prefix.length + 4 * Math.ceil(converted.data.length / 3);
+        reserveEmbedded(bytes);
+        const uri = prefix + converted.data.toString('base64');
+        copied.set(key, { value: uri, bytes });
         return uri;
       }
       const ext = path.extname(source).toLowerCase();
       const label = { photo: 'foto', video: 'video', audio: 'audio', document: 'archivo' }[kind];
       const name = `medios/${label}-${String(entries.length + 1).padStart(4, '0')}${allowed.has(ext) ? ext : '.bin'}`;
       entries.push({ name, path: source, size: stat.size });
-      copied.set(key, name);
+      copied.set(key, { value: name, bytes: 0 });
       return name;
     } catch (err) {
       if (['ENOENT','EACCES','ENOTDIR','ELOOP'].includes(err.code)) return null;
       throw err;
     }
   }
-  const memories = items.filter(it => it.kind === 'memory' && it.memory && String(it.memory.family_id) === String(family.id));
+  const eligible = m => m && String(m.family_id) === String(family.id)
+    && (m.status === undefined || m.status === 'complete');
+  const memories = items.filter(it => it.kind === 'memory' && eligible(it.memory));
   const total = memories.length;
   const en = lang === 'en';
   const page = (type, title, content) => pages.push({type, title, content});
@@ -201,7 +215,7 @@ async function prepareAlbumHTML({ family, album, items, lang = 'es', uploadDir }
       continue;
     }
     const m = item.memory;
-    if (!m || String(m.family_id) !== String(family.id)) continue;
+    if (!eligible(m)) continue;
     number++;
     const title = m.title || w.memory + ' ' + number;
     const frames = [];
@@ -213,7 +227,7 @@ async function prepareAlbumHTML({ family, album, items, lang = 'es', uploadDir }
     }
     if (m.audio_path) extras.push(await display(m, title, 'audio', m.audio_path));
     if (m.doc_path) extras.push(await display(m, title, 'document', m.doc_path));
-    const meta = [dateLabel(m.memory_date, lang, m.date_precision === 'approx'), m.place].filter(Boolean).join(' · ');
+    const meta = [memoryDateLabel(m, lang), m.place].filter(Boolean).join(' · ');
     const caption = `<p class="eyebrow">${e(w.memory)} ${number} ${en ? 'of' : 'de'} ${total}</p><h2>${e(title)}</h2>`;
     const detail = (key, value) => value ? `<h3>${e(w[key])}</h3>${textBlock(value)}` : '';
     page('memory', title, (frames[0] || '') + caption +

@@ -451,16 +451,22 @@ body.album-moving { user-select: none; cursor: grabbing; }
   });
   // Recorre todas las tarjetas en su orden; incluye solo las marcadas,
   // también cuando no son consecutivas o están ocultas por un filtro.
-  function collectBlocks() {
+  function collectBlocks(forDraft) {
     var blocks = [];
     Array.prototype.forEach.call(list.querySelectorAll('.pick'), function (it) {
       if (it.classList.contains('story')) {
-        var ti = it.querySelector('.story-title').value.trim();
-        var tx = it.querySelector('.story-text').value.trim();
-        if (ti || tx) blocks.push({ type: 'story', title: ti, text: tx });
+        var ti = it.querySelector('.story-title').value;
+        var tx = it.querySelector('.story-text').value;
+        if (forDraft || ti.trim() || tx.trim()) {
+          blocks.push({ type: 'story', title: forDraft ? ti : ti.trim(), text: forDraft ? tx : tx.trim() });
+        }
       } else {
         var cb = it.querySelector('.pickcheck');
-        if (cb && cb.checked) blocks.push({ type: 'memory', id: parseInt(cb.value, 10) });
+        if (cb && (forDraft || cb.checked)) {
+          var block = { type: 'memory', id: parseInt(cb.value, 10) };
+          if (forDraft) block.checked = cb.checked;
+          blocks.push(block);
+        }
       }
     });
     return blocks;
@@ -472,33 +478,42 @@ body.album-moving { user-select: none; cursor: grabbing; }
     try {
       sessionStorage.setItem(draftKey, JSON.stringify({
         title: form.elements.title.value, narrative: form.elements.narrative.value,
-        theme: form.elements.theme.value, blocks: blocks
+        theme: form.elements.theme.value, layout: collectBlocks(true)
       }));
     } catch (err) { /* El formulario sigue funcionando sin almacenamiento local. */ }
   }
   function restoreDraft() {
     try {
       var draft = JSON.parse(sessionStorage.getItem(draftKey) || 'null');
-      if (!draft || !Array.isArray(draft.blocks)) return;
+      // Los borradores anteriores solo incluían los bloques seleccionados.
+      var layout = draft && (draft.layout || draft.blocks);
+      if (!Array.isArray(layout) || layout.some(function (b) {
+        return !b || (b.type !== 'story' && b.type !== 'memory');
+      })) return;
       form.elements.title.value = draft.title || '';
       form.elements.narrative.value = draft.narrative || '';
       form.elements.theme.value = draft.theme || 'general';
       var byId = new Map();
-      memItems().forEach(function (it) {
+      var unused = new Set(memItems());
+      unused.forEach(function (it) {
         it.querySelector('.pickcheck').checked = false;
-        byId.set(Number(it.getAttribute('data-id')), it);
+        var id = Number(it.getAttribute('data-id'));
+        if (!byId.has(id)) byId.set(id, []);
+        byId.get(id).push(it);
       });
       list.querySelectorAll('.story').forEach(function (it) { it.remove(); });
-      draft.blocks.forEach(function (b) {
+      layout.forEach(function (b) {
         if (b.type === 'story') list.appendChild(storyNode(b.title, b.text));
-        else if (byId.has(Number(b.id))) {
-          var it = byId.get(Number(b.id));
-          it.querySelector('.pickcheck').checked = true;
+        else {
+          var matches = byId.get(Number(b.id));
+          if (!matches || !matches.length) return;
+          var it = matches.shift();
+          it.querySelector('.pickcheck').checked = b.checked !== false;
           list.appendChild(it);
-          byId.delete(Number(b.id));
+          unused.delete(it);
         }
       });
-      byId.forEach(function (it) { list.appendChild(it); });
+      unused.forEach(function (it) { list.appendChild(it); });
       status.textContent = T.restored;
       renumber();
     } catch (err) { /* Ignora un borrador inválido. */ }
