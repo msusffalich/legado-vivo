@@ -158,7 +158,7 @@ async function loadMemoryPhotos(mid, conn = db) {
 }
 
 async function loadMemoryVideos(mid, conn = db) {
-  const { rows } = await conn.query('SELECT id, video_path FROM memory_videos WHERE memory_id=$1 ORDER BY sort_order, id', [mid]);
+  const { rows } = await conn.query('SELECT id, video_path, sort_order FROM memory_videos WHERE memory_id=$1 ORDER BY sort_order, id', [mid]);
   return rows;
 }
 async function saveMemoryVideos(mid, files, conn = db, afterCommit = null) {
@@ -568,7 +568,7 @@ router.post('/:mid', canWrite, (req, res, next) => {
   const photosNow = await client.query(
     'SELECT id, photo_path FROM memory_photos WHERE memory_id=$1 ORDER BY sort_order, id FOR UPDATE', [mid]);
   const videosNow = await client.query(
-    'SELECT id, video_path FROM memory_videos WHERE memory_id=$1 ORDER BY sort_order, id FOR UPDATE', [mid]);
+    'SELECT id, video_path, sort_order FROM memory_videos WHERE memory_id=$1 ORDER BY sort_order, id FOR UPDATE', [mid]);
   if (!locked.rowCount || locked.rows[0].edit_revision !== revision ||
       JSON.stringify(photosNow.rows) !== JSON.stringify(existing) ||
       JSON.stringify(videosNow.rows) !== JSON.stringify(existingVideos)) {
