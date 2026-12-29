@@ -32,45 +32,61 @@ router.get('/', async (req, res) => {
   });
 });
 
-// Paso 1: elegir recuerdos base
-router.get('/new', canWrite, async (req, res) => {
-  const { rows } = await db.query('SELECT * FROM memories WHERE family_id=$1 ORDER BY memory_date NULLS LAST', [req.family.id]);
+// Mostrar todas las opciones también después de generar, con las fuentes aún editables.
+async function renderStoryForm(req, res, selected = [], generated = null) {
+  const { rows: memories } = await db.query(
+    'SELECT id, title, memory_date, date_precision FROM memories WHERE family_id=$1 ORDER BY memory_date NULLS LAST, id',
+    [req.family.id]);
   res.render('view-layout', {
-    page: 'view-story-new', title: req.t('new_story'),
-    family: req.family, membership: req.membership, memories: rows,
-    ai: aiEnabled(), generated: null, title: '', content: '', selected: [],
+    page: 'view-story-new', family: req.family, membership: req.membership, memories,
+    ai: aiEnabled(), selected, generated,
+    title: req.body?.title || '', content: generated || req.body?.content || '',
   });
+}
+
+router.get('/new', canWrite, (req, res, next) => renderStoryForm(req, res).catch(next));
+
+router.post('/generate', canWrite, async (req, res, next) => {
+  try {
+    const ids = memIds(req.body);
+    const { rows } = await db.query(
+      'SELECT * FROM memories WHERE family_id=$1 AND id = ANY($2) ORDER BY memory_date NULLS LAST, id',
+      [req.family.id, ids]);
+    let generated = null;
+    if (rows.length && aiEnabled()) {
+      await withPeople(rows);
+      generated = await generateStory(rows, req.lang);
+    }
+    await renderStoryForm(req, res, rows.map(m => m.id), generated);
+  } catch (err) {
+    next(err);
+  }
 });
 
-// Paso 2: generar con IA (o mostrar aviso y permitir manual)
-router.post('/generate', canWrite, async (req, res) => {
-  const ids = memIds(req.body);
-  const { rows } = await db.query('SELECT * FROM memories WHERE family_id=$1 AND id = ANY($2)', [req.family.id, ids]);
-  if (!rows.length) return res.redirect(`/families/${req.family.id}/stories/new`);
-  await withPeople(rows);
-  let generated = null;
-  if (aiEnabled()) generated = await generateStory(rows, req.lang);
-  res.render('view-layout', {
-    page: 'view-story-new', title: req.t('new_story'),
-    family: req.family, membership: req.membership, memories: [],
-    ai: aiEnabled(), generated, title: '', content: generated || '', selected: ids,
-  });
-});
-
-// Paso 3: guardar
-router.post('/', canWrite, async (req, res) => {
-  const ids = memIds(req.body);
-  const title = (req.body.title || '').trim() || (req.lang === 'en' ? 'Untitled story' : 'Historia sin título');
-  const content = (req.body.content || '').trim();
-  if (!content) return res.redirect(`/families/${req.family.id}/stories/new`);
-  const { rows: mems } = await db.query('SELECT id, title FROM memories WHERE family_id=$1 AND id = ANY($2)', [req.family.id, ids]);
-  const sources = mems.map((m) => ({ id: m.id, title: m.title }));
-  const { rows } = await db.query(
-    'INSERT INTO stories (family_id, title, content, sources, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING id',
-    [req.family.id, title, content, JSON.stringify(sources), req.session.user.id]
-  );
-  req.session.flash = req.t('story_created');
-  res.redirect(`/families/${req.family.id}/stories/${rows[0].id}`);
+// Guardar solo los recuerdos de esta familia que siguen marcados.
+router.post('/', canWrite, async (req, res, next) => {
+  try {
+    const ids = memIds(req.body);
+    const title = (req.body.title || '').trim() || (req.lang === 'en' ? 'Untitled story' : 'Historia sin título');
+    const content = (req.body.content || '').trim();
+    if (!content) {
+      res.status(422);
+      res.locals.flash = req.t('content_label') + ' ' + req.t('required');
+      return await renderStoryForm(req, res, ids);
+    }
+    const { rows: mems } = await db.query(
+      'SELECT id, title FROM memories WHERE family_id=$1 AND id = ANY($2) ORDER BY memory_date NULLS LAST, id',
+      [req.family.id, ids]);
+    const sources = mems.map((m) => ({ id: m.id, title: m.title }));
+    const { rows } = await db.query(
+      'INSERT INTO stories (family_id, title, content, sources, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING id',
+      [req.family.id, title, content, JSON.stringify(sources), req.session.user.id]
+    );
+    req.session.flash = req.t('story_created');
+    res.redirect(`/families/${req.family.id}/stories/${rows[0].id}`);
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.get('/:sid', async (req, res) => {
