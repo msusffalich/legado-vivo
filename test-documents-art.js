@@ -37,8 +37,10 @@ test('documents extract PDF/Word/text, persist searchable narrative and enforce 
   fs.writeFileSync(path.join(dir, 'original.jpg'), originalPhoto);
   records.set(108, { id: 108, family_id: 2, title: 'Anterior', photo_path: '/uploads/original.jpg', story: '', doc_text: '' });
   const photos = new Map(), videos = new Map(); let sequence = 200;
-  const db = require('./db'), oldQuery = db.query;
+  const db = require('./db'), oldQuery = db.query, oldConnect = db.pool.connect;
+  db.pool.connect = async () => ({ query: (...args) => db.query(...args), release() {} });
   db.query = async (sql, values) => {
+    if (['BEGIN', 'ROLLBACK', 'COMMIT'].includes(sql)) return { command: sql };
     if (sql.includes('FROM families')) return { rows: [{ id: Number(values[0]), name: 'Familia' }] };
     if (sql.includes('FROM memberships')) return { rows: Number(values[0]) === 2 ? [{ role: 'admin' }] : [] };
     if (/INSERT INTO memories /.test(sql)) {
@@ -47,23 +49,24 @@ test('documents extract PDF/Word/text, persist searchable narrative and enforce 
       return { rows: [{ id }] };
     }
     if (sql.includes('FROM memories WHERE id=$1 AND family_id=$2')) {
-      const m = records.get(Number(values[0])); return { rows: m && m.family_id === values[1] ? [{ ...m }] : [] };
+      const m = records.get(Number(values[0])); return { rowCount: Number(!!m && m.family_id === values[1]), rows: m && m.family_id === values[1] ? [{ ...m }] : [] };
     }
     if (sql.includes('FROM memories WHERE family_id=$1 AND')) {
       assert.match(sql, /doc_text ILIKE \$2/);
       const term = values[1].slice(1, -1);
       return { rows: [...records.values()].filter(m => m.family_id === values[0] && m.doc_text.includes(term)) };
     }
+    if (sql.includes('SELECT 1 FROM memories WHERE $1 IN')) return { rowCount: 0, rows: [] };
     if (sql.includes('MAX(sort_order)')) return { rows: [{ m: -1 }] };
-    if (sql.includes('SELECT id, video_path FROM memory_videos')) return { rows: videos.get(values[0]) || [] };
+    if (sql.includes('SELECT id, video_path, sort_order FROM memory_videos')) return { rows: videos.get(values[0]) || [] };
     if (sql.includes('INSERT INTO memory_videos')) {
-      const list = videos.get(values[0]) || []; list.push({ id: list.length + 1, video_path: values[1] }); videos.set(values[0], list); return { rows: [] };
+      const list = videos.get(values[0]) || []; list.push({ id: list.length + 1, video_path: values[1], sort_order: values[2] }); videos.set(values[0], list); return { rows: [] };
     }
     if (sql.includes('DELETE FROM memory_videos')) { videos.set(values[0], (videos.get(values[0]) || []).filter(v => v.id !== values[1])); return { rows: [] }; }
     if (sql.includes('SELECT photo_path FROM memory_photos')) return { rows: photos.get(values[0]) || [] };
     if (sql.includes('DELETE FROM memory_photos')) { photos.set(values[0], []); return { rows: [] }; }
     if (sql.includes('INSERT INTO memory_versions')) return { rows: [] };
-    if (sql.includes('UPDATE memories SET') && sql.includes('photo_path=$7')) { Object.assign(records.get(values[15]), { photo_path: values[6], video_path: values[8] }); return { rows: [] }; }
+    if (sql.includes('UPDATE memories SET') && sql.includes('photo_path=$7')) { Object.assign(records.get(values[15]), { photo_path: values[6], video_path: values[8] }); return { rowCount: 1, rows: [] }; }
     if (sql.includes('SELECT id, photo_path FROM memory_photos')) return { rows: photos.get(values[0]) || [] };
     if (sql.includes('INSERT INTO memory_photos')) {
       const list = photos.get(values[0]) || []; list.push({ id: list.length + 1, photo_path: values[1] }); photos.set(values[0], list); return { rows: [] };
@@ -121,6 +124,7 @@ test('documents extract PDF/Word/text, persist searchable narrative and enforce 
     assert.deepEqual(fs.readdirSync(dir).sort(), previousFiles);
     const ten = await batch(10); assert.equal(ten.status, 200, await ten.clone().text());
     const mixedId = Number((await ten.json()).redirect.split('/').pop());
+    assert.deepEqual(videos.get(mixedId).map(v => v.sort_order), [0, 1, 2, 3, 4]);
     assert.equal(photos.get(mixedId).length, 5); assert.equal(videos.get(mixedId).length, 5);
     assert.equal((await batch(1, '/memories/' + mixedId)).status, 400);
     assert.equal(photos.get(mixedId).length + videos.get(mixedId).length, 10);
@@ -180,7 +184,7 @@ test('documents extract PDF/Word/text, persist searchable narrative and enforce 
     assert.match(html, /\/memories\/108\/art/);
     console.log('Verified PDF, DOCX, searchable text beyond 20k, 25 MB boundary, legacy art source and preserved original.');
   } finally {
-    db.query = oldQuery; if (priorDir === undefined) delete process.env.UPLOAD_DIR; else process.env.UPLOAD_DIR = priorDir;
+    db.pool.connect = oldConnect; db.query = oldQuery; if (priorDir === undefined) delete process.env.UPLOAD_DIR; else process.env.UPLOAD_DIR = priorDir;
     await new Promise(resolve => server.close(resolve)); fs.rmSync(dir, { recursive: true, force: true });
   }
 });

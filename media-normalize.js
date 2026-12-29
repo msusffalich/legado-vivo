@@ -46,11 +46,11 @@ function run(bin, args, output, maxBytes) {
     });
   });
 }
-async function normalizeMedia(source, kind) {
+async function normalizeMedia(source, kind, destinationBase) {
   if (!['photo', 'video', 'audio'].includes(kind)) throw failure('MEDIA_CONVERSION_FAILED');
   source = path.resolve(source);
   const ext = kind === 'photo' ? '.jpg' : kind === 'video' ? '.mp4' : '.mp3';
-  const output = source + '.view' + ext;
+  const output = (destinationBase || source) + '.view' + ext;
   // Explicit format means the temporary suffix cannot affect encoding.
   const temp = output + '.partial';
   await acquire();

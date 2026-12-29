@@ -5,6 +5,7 @@
   data-language="<%= lang %>"
   data-draft-user="<%= user.id %>"
   data-messages="<%= JSON.stringify({ titlePh: t('story_title_ph'), textPh: t('story_text_ph'), up: t('move_up'), down: t('move_down'), del: t('delete'), empty: lang === 'en' ? 'Select at least one memory or add a story.' : 'Selecciona al menos un recuerdo o agrega una historia.', failed: lang === 'en' ? 'The album could not be saved. Your title, narrative and selection are still here. Please try again.' : 'No se pudo guardar el álbum. Tu título, narrativa y selección se conservan aquí. Inténtalo de nuevo.', saving: lang === 'en' ? 'Saving album…' : 'Guardando álbum…', restored: lang === 'en' ? 'Your unfinished album has been restored.' : 'Se recuperó tu álbum sin terminar.', selected: lang === 'en' ? 'Selected memories: ' : 'Recuerdos seleccionados: ' }) %>">
+  <input type="hidden" name="revision" value="<%= album ? album.edit_revision : '' %>">
   <input type="hidden" name="blocks" id="blocksJson" value="">
   <label><%= t('album_title') %> *<input name="title" required maxlength="200" placeholder="<%= t('album_hint') %>" value="<%= album ? album.title : '' %>"></label>
   <label><%= t('album_narrative') %> <span class="muted small">(<%= t('optional') %>)</span>
@@ -150,6 +151,22 @@ body.album-moving { user-select: none; cursor: grabbing; }
   var status = document.getElementById('albumStatus');
   var draftKey = 'legado-album:' + form.getAttribute('data-draft-user') + ':' + form.getAttribute('action');
   var saving = false;
+  var initialDraft, lastDraft;
+  var revision = form.elements.revision;
+  function snapshot() {
+    return JSON.stringify({
+      revision: revision.value, title: form.elements.title.value,
+      narrative: form.elements.narrative.value, theme: form.elements.theme.value,
+      layout: collectBlocks(true)
+    });
+  }
+  function offerCopy(text) {
+    var link = document.createElement('a');
+    link.textContent = words('Descargar el borrador anterior', 'Download the earlier draft');
+    link.download = 'album-borrador.json';
+    link.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    form.parentNode.insertBefore(link, form);
+  }
   var fFrom = document.getElementById('fFrom'), fTo = document.getElementById('fTo'),
       fKw = document.getElementById('fKw'), fPeople = document.getElementById('fPeople'),
       countLabel = document.getElementById('countLabel');
@@ -475,11 +492,13 @@ body.album-moving { user-select: none; cursor: grabbing; }
     var blocks = collectBlocks();
     document.getElementById('blocksJson').value = JSON.stringify(blocks);
     document.getElementById('selectionCount').textContent = T.selected + blocks.filter(function (b) { return b.type === 'memory'; }).length;
+    if (!initialDraft) return;
+    var current = snapshot();
+    if (current === lastDraft) return;
     try {
-      sessionStorage.setItem(draftKey, JSON.stringify({
-        title: form.elements.title.value, narrative: form.elements.narrative.value,
-        theme: form.elements.theme.value, layout: collectBlocks(true)
-      }));
+      if (current !== initialDraft) sessionStorage.setItem(draftKey, current);
+      else if (lastDraft) sessionStorage.removeItem(draftKey);
+      lastDraft = current;
     } catch (err) { /* El formulario sigue funcionando sin almacenamiento local. */ }
   }
   function restoreDraft() {
@@ -490,6 +509,11 @@ body.album-moving { user-select: none; cursor: grabbing; }
       if (!Array.isArray(layout) || layout.some(function (b) {
         return !b || (b.type !== 'story' && b.type !== 'memory');
       })) return;
+      if ((draft.revision || '') !== revision.value) {
+        status.textContent = words('El álbum cambió. Se abrió la versión guardada. Puedes descargar el borrador anterior.', 'The album changed. The saved version is open. You can download the earlier draft.');
+        offerCopy(JSON.stringify(draft, null, 2));
+        return;
+      }
       form.elements.title.value = draft.title || '';
       form.elements.narrative.value = draft.narrative || '';
       form.elements.theme.value = draft.theme || 'general';
@@ -525,27 +549,53 @@ body.album-moving { user-select: none; cursor: grabbing; }
     if (saving) return;
     saveDraft();
     if (!collectBlocks().length) { status.textContent = T.empty; return; }
+    var sent = snapshot();
+    var payload = new URLSearchParams(new FormData(form)).toString();
+    var enabled = Array.from(form.elements).filter(function (el) { return !el.disabled; });
     saving = true;
-    var submit = form.querySelector('[type="submit"]');
-    submit.disabled = true;
+    form.inert = true;
+    enabled.forEach(function (el) { el.disabled = true; });
     status.textContent = T.saving;
     try {
       var response = await fetch(form.action, {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams(new FormData(form)).toString()
+        body: payload
       });
       var result = await response.json();
+      if (response.status === 409) {
+        status.textContent = words('Otra sesión cambió el álbum. Conserva tu borrador y vuelve a abrir el álbum para comparar.', 'Another session changed the album. Keep your draft and reopen the album to compare.');
+        offerCopy(snapshot());
+        return;
+      }
       if (!response.ok || !result.ok || !result.redirect) throw new Error('Album save failed');
+      // Una operación pendiente también podría cambiar el formulario por código.
+      if (snapshot() !== sent) {
+        var previousKey = draftKey;
+        form.setAttribute('action', result.redirect);
+        draftKey = 'legado-album:' + form.getAttribute('data-draft-user') + ':' + result.redirect;
+        revision.value = result.revision;
+        initialDraft = JSON.stringify(Object.assign(JSON.parse(sent), { revision: revision.value }));
+        lastDraft = null;
+        saveDraft();
+        try {
+          if (previousKey !== draftKey && sessionStorage.getItem(draftKey)) sessionStorage.removeItem(previousKey);
+        } catch (_) {}
+        status.textContent = words('Hay cambios posteriores. Vuelve a guardar el álbum.', 'There are later changes. Save the album again.');
+        return;
+      }
       try { sessionStorage.removeItem(draftKey); } catch (err) {}
       window.location.assign(result.redirect);
     } catch (err) {
       status.textContent = T.failed;
+    } finally {
       saving = false;
-      submit.disabled = false;
+      form.inert = false;
+      enabled.forEach(function (el) { el.disabled = false; });
     }
   });
   initMoveControls();
+  initialDraft = lastDraft = snapshot();
   restoreDraft();
   applyFilters();
   saveDraft();

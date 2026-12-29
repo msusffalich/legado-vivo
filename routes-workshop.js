@@ -141,12 +141,12 @@ router.post('/', canWrite, async (req, res) => {
     const theme = cleanTheme(req.body.theme);
     if (!blocks.length) return res.status(422).json({ ok: false, error: 'empty_album' });
     const { rows: ins } = await db.query(
-      'INSERT INTO albums (family_id, title, narrative, theme, memory_ids, created_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id',
+      'INSERT INTO albums (family_id, title, narrative, theme, memory_ids, created_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, xmin::text AS edit_revision',
       [req.family.id, title, narrative, theme, JSON.stringify(blocks), req.session.user.id]
     );
     req.session.flash = req.t('album_created');
     if (String(req.get('accept') || '').includes('application/json')) {
-      return res.json({ ok: true, redirect: `/families/${req.family.id}/workshop/${ins[0].id}` });
+      return res.json({ ok: true, revision: ins[0].edit_revision, redirect: `/families/${req.family.id}/workshop/${ins[0].id}` });
     }
     res.redirect(`/families/${req.family.id}/workshop/${ins[0].id}`);
   } catch (err) {
@@ -157,7 +157,7 @@ router.post('/', canWrite, async (req, res) => {
 
 // Editar álbum: mismo armador, con los bloques del álbum primero (en su orden).
 router.get('/:aid/edit', canWrite, async (req, res) => {
-  const { rows: ar } = await db.query('SELECT * FROM albums WHERE id=$1 AND family_id=$2', [req.params.aid, req.family.id]);
+  const { rows: ar } = await db.query('SELECT *, xmin::text AS edit_revision FROM albums WHERE id=$1 AND family_id=$2', [req.params.aid, req.family.id]);
   if (!ar.length) return res.redirect(`/families/${req.family.id}/workshop`);
   const album = ar[0];
   const blocks = normalizeBlocks(album.memory_ids);
@@ -188,12 +188,16 @@ router.post('/:aid', canWrite, async (req, res) => {
     const narrative = (req.body.narrative || '').trim();
     const theme = cleanTheme(req.body.theme);
     if (!blocks.length) return res.status(422).json({ ok: false, error: 'empty_album' });
-    const updated = await db.query('UPDATE albums SET title=$1, narrative=$2, theme=$3, memory_ids=$4 WHERE id=$5 AND family_id=$6 RETURNING id',
-      [title, narrative, theme, JSON.stringify(blocks), req.params.aid, req.family.id]);
-    if (!updated.rows.length) return res.status(404).json({ ok: false, error: 'album_not_found' });
+    const updated = await db.query('UPDATE albums SET title=$1, narrative=$2, theme=$3, memory_ids=$4 WHERE id=$5 AND family_id=$6 AND xmin::text=$7 RETURNING id, xmin::text AS edit_revision',
+      [title, narrative, theme, JSON.stringify(blocks), req.params.aid, req.family.id, req.body.revision || null]);
+    if (!updated.rows.length) {
+      const current = await db.query('SELECT id FROM albums WHERE id=$1 AND family_id=$2', [req.params.aid, req.family.id]);
+      if (!current.rows.length) return res.status(404).json({ ok: false, error: 'album_not_found' });
+      return res.status(409).json({ ok: false, error: 'album_changed' });
+    }
     req.session.flash = req.t('album_updated');
     if (String(req.get('accept') || '').includes('application/json')) {
-      return res.json({ ok: true, redirect: `/families/${req.family.id}/workshop/${req.params.aid}` });
+      return res.json({ ok: true, revision: updated.rows[0].edit_revision, redirect: `/families/${req.family.id}/workshop/${req.params.aid}` });
     }
     res.redirect(`/families/${req.family.id}/workshop/${req.params.aid}`);
   } catch (err) {
