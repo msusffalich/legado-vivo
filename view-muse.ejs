@@ -1,0 +1,123 @@
+<% const tr = (es,en) => lang === 'en' ? en : es; %>
+<style>
+.muse{max-width:760px;margin:auto}.muse h1{font-size:clamp(1.6rem,5vw,2rem)}
+.muse .eyebrow{font-size:.78rem;letter-spacing:.11em;color:var(--brand);font-weight:700;text-transform:uppercase}
+.muse .badge{background:#e3efe9;color:#205d4a;border-radius:1em;padding:.28em .75em;font-size:.82rem;display:inline-block}
+.muse .card{padding:1.2rem}.muse details summary{font-weight:650;cursor:pointer}
+.muse .rec{display:flex;align-items:center;gap:1rem;color:inherit;text-decoration:none;overflow-wrap:anywhere}
+.muse .rec:hover{border-color:var(--brand)}.muse .rec small{display:block;color:#60544a}
+.muse img{object-fit:cover;border-radius:9px}.muse .rec img{width:4rem;height:4rem}
+.muse .shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:.6rem}
+.muse .shots img{width:100%;aspect-ratio:1}.muse .story{white-space:pre-wrap;overflow-wrap:anywhere}
+.muse input[readonly],.muse textarea{box-sizing:border-box;width:100%;font-size:.9rem}
+.muse .actions{display:flex;gap:.65rem;align-items:center;flex-wrap:wrap}
+.muse .hint{font-size:.91rem;color:#655343}.muse code{overflow-wrap:anywhere}
+</style>
+<section class="muse">
+<% if (!draft) { %>
+<a href="/dashboard">← <%= t('dashboard_title') %></a>
+<p class="eyebrow">Muse · Legado</p>
+<h1><%= tr('Mis borradores privados','My private drafts') %></h1>
+<p><%= tr('Solo tú puedes abrirlos. Aparecerán en tu familia únicamente si decides guardar una copia como recuerdo.','Only you can open them. A copy appears in your family only if you choose to save it as a memory.') %></p>
+<details class="card" <%= secret || !account.expiry ? 'open' : '' %>>
+<summary><%= tr('Conectar Muse','Connect Muse') %> <% if (account.expiry) { %><span class="badge"><%= tr('Acceso habilitado','Access enabled') %></span><% } %></summary>
+<% if (secret) { %>
+<div class="card highlight">
+<strong><%= tr('Clave personal de un solo vistazo','Personal key shown once') %></strong>
+<p><%= tr('Cópiala solo en el campo seguro de autenticación del conector. Nunca la envíes por chat.','Copy it only to the secure credential field of your connector. Never send it in a chat.') %></p>
+<input id="secret" type="password" autocomplete="off" readonly aria-label="Bearer" value="<%= secret %>">
+<button type="button" class="btn" data-copy="secret"><%= tr('Copiar clave','Copy key') %></button>
+<a class="btn ghost" href="/muse"><%= tr('Ocultar y salir','Hide and exit') %></a>
+</div>
+<% } %>
+<% if (account.writer) { %>
+<p><%= tr('Usa este mensaje en Muse para configurar el conector. No contiene la clave.','Use this message in Muse to set up the connector. It contains no key.') %></p>
+<textarea id="guide" readonly rows="7" aria-label="Muse"><%= tr('Crea un conector MCP Streamable HTTP llamado Legado en ','Create a Streamable HTTP MCP connector named Legado at ') + endpoint + tr('. Usa Bearer y pídeme la clave solo en el almacén seguro. Si no está disponible, detente. Llama solo a estado_legado y confirma la conexión. En adelante, cuando te pida guardar un recuerdo, crea un borrador privado con crear_borrador. Si tienes los archivos, envíalos desde el cliente. Si no, indica esperaFotos y dame el enlace. Confirma el número de fotos recibidas y el enlace. Si se interrumpe, consulta resultado_legado con la misma referencia.','. Use Bearer and request the key only in secure credential storage. Stop if unavailable. Call only estado_legado and confirm connection. When I ask you to save a memory, use crear_borrador. Transfer available files through the client or set esperaFotos and give me the link. Report the photo count and link. On interruption check resultado_legado using the same reference.') %></textarea>
+<div class="actions">
+<button type="button" class="btn ghost" data-copy="guide"><%= tr('Copiar mensaje','Copy message') %></button>
+<% if (!secret) { %>
+<form method="post" action="/muse/conectar" <%- account.expiry ? 'data-confirm="renew"' : '' %>>
+<input type="hidden" name="csrf" value="<%= csrf %>">
+<button class="btn"><%= account.expiry ? tr('Reemplazar clave','Replace key') : tr('Generar clave personal','Generate personal key') %></button>
+</form>
+<% } %>
+</div>
+<p role="status" id="copy-status"></p>
+<p class="hint"><%= tr('La clave dura 90 días. Permite enviar borradores y consultar recibos. No permite leer fotos, editar ni publicar recuerdos.','The key lasts 90 days. It can send drafts and check receipts. It cannot read photos, edit or publish memories.') %></p>
+<% } else { %><p><%= tr('Necesitas permiso de escritura en una familia para activar Muse.','You need write access to a family to enable Muse.') %></p><% } %>
+<% if (account.expiry) { %>
+<form method="post" action="/muse/revocar" data-confirm="stop">
+<input type="hidden" name="csrf" value="<%= csrf %>">
+<%= tr('Vence el ','Expires ') + fmtDate(account.expiry) %> · <button class="linkbtn danger"><%= tr('Revocar acceso','Revoke access') %></button>
+</form>
+<% } %>
+</details>
+<% if (!drafts.length) { %>
+<div class="card"><h2><%= tr('Tu primer recuerdo','Your first memory') %></h2>
+<p><%= tr('Después de conectar Muse, prueba con «Guarda en Legado un borrador llamado Domingo en Lima con estas dos fotos».','Once connected, tell Muse “Save these two photos to Legado in a draft titled Sunday in Lima.”') %></p></div>
+<% } %>
+<% for (const d of drafts) { %>
+<a class="card rec" href="/muse/d/<%= d.id %>">
+<% if (d.photo_count) { %><img loading="lazy" src="/muse/d/<%= d.id %>/foto/0" alt=""><% } %>
+<div><strong><%= d.title %></strong><small><%= fmtDate(d.created_at) %> · <%= d.wants_photos && !d.photo_count ? tr('Faltan fotos','Waiting for photos') : tr('Fotos recibidas · ','Photos received · ') + d.photo_count %></small></div>
+<span style="margin-left:auto">→</span></a>
+<% } %>
+<% } else { %>
+<a href="/muse">← <%= tr('Mis borradores','My drafts') %></a>
+<div class="card">
+<span class="badge"><%= tr('Privado · Solo tú','Private · Only you') %></span>
+<h1 class="story"><%= draft.title %></h1>
+<p class="hint"><%= [draft.place,draft.event_date].filter(Boolean).join(' · ') %></p>
+<div class="story"><%= draft.story %></div>
+<h2><%= tr('Fotos recibidas · ','Photos received · ') + draft.photo_count %></h2>
+<% if (draft.photo_count) { %>
+<div class="shots">
+<% for (let i=0;i<draft.photo_count;i++) { %>
+<a href="/muse/d/<%= draft.id %>/foto/<%= i %>?original=1" download><img src="/muse/d/<%= draft.id %>/foto/<%= i %>" alt="<%= tr('Descargar original ','Download original ') + (i+1) %>"></a>
+<% } %></div>
+<% } else { %>
+<form action="/muse/d/<%= draft.id %>/fotos" enctype="multipart/form-data" method="post">
+<input type="hidden" name="csrf" value="<%= csrf %>">
+<label><%= tr('Añade tus fotos juntas en un solo envío','Add your photos together in one upload') %>
+<input type="file" name="fotos" accept=".jpg,.jpeg,.heic,.heif,.webp,.avif,.png" multiple required></label>
+<p class="hint"><%= tr('Hasta 10 fotos y 16 MiB en total.','Up to 10 photos and 16 MiB total.') %></p>
+<button class="btn"><%= tr('Añadir al borrador','Add to draft') %></button>
+</form>
+<% } %>
+</div>
+<% if (families.length) { %>
+<details class="card"><summary><%= tr('Preparar una copia para mi familia','Prepare a copy for my family') %></summary>
+<p><%= tr('Elige una familia para revisar la copia. Solo la compartirás al pulsar Guardar en el formulario del recuerdo.','Choose a family to review a copy. You only share it by pressing Save on the memory form.') %></p>
+<div class="actions"><% for (const f of families) { %><a class="btn ghost" href="/muse/d/<%= draft.id %>/preparar/<%= f.id %>"><%= f.name %> →</a><% } %></div>
+</details>
+<% } %>
+<form method="post" data-confirm="discard" action="/muse/d/<%= draft.id %>/descartar">
+<input type="hidden" name="csrf" value="<%= csrf %>"><button class="linkbtn danger"><%= tr('Eliminar este borrador','Delete this draft') %></button>
+</form>
+<% } %>
+</section>
+<script>
+(function(){
+  const en = document.documentElement.lang === 'en';
+  document.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click',async()=>{
+    const input=document.getElementById(b.dataset.copy);
+    const status=document.getElementById('copy-status');
+    try {
+      await navigator.clipboard.writeText(input.value);
+      status.textContent=en?'Copied.':'Copiado.';
+    } catch {
+      input.select();
+      status.textContent=en?'Copy the selected field manually.':'Copia el campo seleccionado manualmente.';
+    }
+  }));
+  window.addEventListener('pagehide',()=>{const field=document.getElementById('secret');if(field)field.value='';});
+  const questions={
+    renew:en?'Replace the current key and disconnect Muse?':'¿Reemplazar la clave y desconectar Muse?',
+    stop:en?'Disconnect Muse and keep all drafts?':'¿Desconectar Muse y conservar los borradores?',
+    discard:en?'Permanently delete this draft and its photos?':'¿Eliminar definitivamente este borrador y sus fotos?'
+  };
+  document.querySelectorAll('form[data-confirm]').forEach(f=>f.addEventListener('submit',e=>{
+    if(!confirm(questions[f.dataset.confirm]))e.preventDefault();
+  }));
+})();
+</script>

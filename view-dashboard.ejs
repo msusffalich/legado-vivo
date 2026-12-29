@@ -1,6 +1,7 @@
 <div class="row between">
   <h1><%= t('dashboard_title') %></h1>
-  <p><a class="btn" href="/families/new"><%= t('new_family_btn') %></a>
+  <p><a class="btn ghost" href="/muse"><%= lang === 'en' ? 'Muse drafts' : 'Borradores de Muse' %></a>
+     <a class="btn" href="/families/new"><%= t('new_family_btn') %></a>
      <a class="btn ghost" href="/join"><%= t('join_with_code_btn') %></a></p>
 </div>
 <% if (!families.length) { %>
