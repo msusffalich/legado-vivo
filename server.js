@@ -43,6 +43,9 @@ async function main() {
   app.set('view engine', 'ejs');
   app.set('views', __dirname); // ZIP plano: las vistas view-*.ejs están en la raíz
 
+  const muse = require('./routes-muse');
+  app.use('/api/muse', muse.remote);
+
   app.use(express.urlencoded({ extended: true, limit: '2mb' }));
   app.use(express.json({ limit: '30mb' }));
 
@@ -140,6 +143,7 @@ async function main() {
   app.use('/', require('./routes-auth'));
   app.use('/', require('./routes-account'));
   app.use('/', require('./routes-families'));
+  app.use('/muse', muse.inbox);
   app.use('/api/bridge', require('./routes-bridge'));
 
   // Rutas anidadas bajo familia (requieren membresía)
