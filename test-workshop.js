@@ -15,7 +15,14 @@ test('album creation/edit preserves nonconsecutive selections, order and family 
     if (sql.startsWith('SELECT id FROM memories')) { assert.equal(p[0], 2); return { rows: p[1].filter(id => [1, 3, 5].includes(id)).map(id => ({ id })) }; }
     if (fail) throw new Error('Simulated unavailable database');
     if (sql.startsWith('INSERT INTO albums')) { saved = JSON.parse(p[4]); return { rows: [{ id: 9 }] }; }
-    if (sql.startsWith('UPDATE albums')) { saved = JSON.parse(p[3]); assert.equal(p[5], 2); return { rows: p[4] === '9' ? [{ id: 9 }] : [] }; }
+    if (sql.startsWith('SELECT id FROM albums')) return { rows: p[0] === '9' ? [{ id: 9 }] : [] };
+    if (sql.startsWith('UPDATE albums')) {
+      assert.match(sql, /xmin::text=\$7/);
+      assert.equal(p[5], 2);
+      if (p[4] !== '9' || p[6] !== '42') return { rows: [] };
+      saved = JSON.parse(p[3]);
+      return { rows: [{ id: 9, edit_revision: '43' }] };
+    }
     throw new Error('Unexpected SQL: ' + sql);
   };
   const app = express(); app.use(express.urlencoded({ extended: false }));
@@ -23,12 +30,14 @@ test('album creation/edit preserves nonconsecutive selections, order and family 
   app.use('/workshop', require('./routes-workshop'));
   const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   const base = `http://127.0.0.1:${server.address().port}/workshop`;
-  const post = (suffix, blocks) => fetch(base + suffix, { method: 'POST', headers: { Accept: 'application/json' }, body: new URLSearchParams({ title: 'Prueba', narrative: 'Historia', blocks: JSON.stringify(blocks) }) });
+  const post = (suffix, blocks, revision = '42') => fetch(base + suffix, { method: 'POST', headers: { Accept: 'application/json' }, body: new URLSearchParams({ revision, title: 'Prueba', narrative: 'Historia', blocks: JSON.stringify(blocks) }) });
   try {
     const blocks = [{ type: 'memory', id: 5 }, { type: 'story', text: 'Intermedio' }, { type: 'memory', id: 1 }];
     assert.equal((await post('', [...blocks, { type: 'memory', id: 999 }])).status, 200);
     assert.deepEqual(saved.map(b => b.id || b.text), [5, 'Intermedio', 1]);
     assert.equal((await post('/9', [{ type: 'memory', id: 3 }, { type: 'memory', id: 1 }])).status, 200);
+    assert.equal((await post('/9', blocks, '41')).status, 409);
+    assert.equal((await post('/9', blocks, '')).status, 409);
     assert.deepEqual(saved.map(b => b.id), [3, 1]);
     assert.equal((await post('', [])).status, 422);
     assert.equal((await post('/999', blocks)).status, 404);

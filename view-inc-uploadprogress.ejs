@@ -9,6 +9,7 @@
   if (!form) return;
   var T = <%- JSON.stringify({
     uploading: t('uploading'),
+    processing: typeof lang !== 'undefined' && lang === 'en' ? 'Saving…' : 'Guardando…',
     done: t('upload_done'),
     serverError: t('upload_server_error'),
     connError: t('upload_connection_error')
@@ -22,6 +23,9 @@
   function fmtMB(n) { return (n / 1048576).toFixed(1) + ' MB'; }
   function showError(msg) {
     inFlight = false;
+    progress.hidden = true;
+    status.textContent = '';
+    fill.style.width = '0%';
     errBox.textContent = msg;
     errBox.hidden = false;
     if (submitBtn) submitBtn.disabled = false;
@@ -48,11 +52,11 @@
         status.textContent = T.uploading;
       }
     });
-    xhr.upload.addEventListener('load', function () { status.textContent = T.done; });
+    xhr.upload.addEventListener('load', function () { if (inFlight) status.textContent = T.processing; });
     xhr.addEventListener('load', function () {
       var data = null;
       try { data = JSON.parse(xhr.responseText); } catch (e2) { /* noop */ }
-      if (xhr.status >= 200 && xhr.status < 300 && data && data.ok) {
+      if (xhr.status >= 200 && xhr.status < 300 && data && data.ok && data.redirect) {
         status.textContent = T.done;
         window.location.href = data.redirect;
       } else {

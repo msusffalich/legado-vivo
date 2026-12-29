@@ -352,4 +352,4 @@ function standaloneHTML(entries) {
   return { length, stream };
 }
 
-module.exports = { prepareAlbumHTML, albumZip, standaloneHTML };
+module.exports = { portableMedia, prepareAlbumHTML, albumZip, standaloneHTML };
