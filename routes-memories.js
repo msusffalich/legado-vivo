@@ -138,35 +138,37 @@ function checkMediaSizes(req) {
 
 // Guarda las fotos subidas en la galería del recuerdo. Devuelve la lista de
 // rutas en orden. Si append=false, reemplaza la galería existente.
-async function saveMemoryPhotos(mid, files, append = true) {
+async function saveMemoryPhotos(mid, files, append = true, conn = db) {
   const list = [];
-  if (!append) await db.query('DELETE FROM memory_photos WHERE memory_id=$1', [mid]);
-  const { rows: cur } = await db.query('SELECT COALESCE(MAX(sort_order), -1) AS m FROM memory_photos WHERE memory_id=$1', [mid]);
+  if (!append) await conn.query('DELETE FROM memory_photos WHERE memory_id=$1', [mid]);
+  const { rows: cur } = await conn.query('SELECT COALESCE(MAX(sort_order), -1) AS m FROM memory_photos WHERE memory_id=$1', [mid]);
   let order = (cur[0] && cur[0].m + 1) || 0;
   for (const f of files || []) {
     const p = '/uploads/' + f.filename;
-    await db.query('INSERT INTO memory_photos (memory_id, photo_path, sort_order) VALUES ($1,$2,$3)', [mid, p, order++]);
+    await conn.query('INSERT INTO memory_photos (memory_id, photo_path, sort_order) VALUES ($1,$2,$3)', [mid, p, order++]);
     list.push(p);
   }
   return list;
 }
 
 // Carga la galería de fotos del recuerdo, ordenada.
-async function loadMemoryPhotos(mid) {
-  const { rows } = await db.query('SELECT id, photo_path FROM memory_photos WHERE memory_id=$1 ORDER BY sort_order, id', [mid]);
+async function loadMemoryPhotos(mid, conn = db) {
+  const { rows } = await conn.query('SELECT id, photo_path FROM memory_photos WHERE memory_id=$1 ORDER BY sort_order, id', [mid]);
   return rows;
 }
 
-async function loadMemoryVideos(mid) {
-  const { rows } = await db.query('SELECT id, video_path FROM memory_videos WHERE memory_id=$1 ORDER BY sort_order, id', [mid]);
+async function loadMemoryVideos(mid, conn = db) {
+  const { rows } = await conn.query('SELECT id, video_path FROM memory_videos WHERE memory_id=$1 ORDER BY sort_order, id', [mid]);
   return rows;
 }
-async function saveMemoryVideos(mid, files) {
-  const existing = await loadMemoryVideos(mid);
+async function saveMemoryVideos(mid, files, conn = db, afterCommit = null) {
+  const existing = await loadMemoryVideos(mid, conn);
   let order = existing.reduce((max, v) => Math.max(max, v.sort_order || 0), -1) + 1;
   for (const f of files || []) {
-    await db.query('INSERT INTO memory_videos (memory_id, video_path, sort_order) VALUES ($1,$2,$3)', [mid, '/uploads/' + f.filename, order++]);
-    ensureVideoThumb(path.join(UPLOAD_DIR, f.filename));
+    await conn.query('INSERT INTO memory_videos (memory_id, video_path, sort_order) VALUES ($1,$2,$3)', [mid, '/uploads/' + f.filename, order++]);
+    const createThumb = () => ensureVideoThumb(path.join(UPLOAD_DIR, f.filename));
+    if (afterCommit) afterCommit.push(createThumb);
+    else createThumb();
   }
 }
 function requestedIds(body, key) {
@@ -454,12 +456,22 @@ router.post('/:mid', canWrite, (req, res, next) => {
     next();
   });
 }, async (req, res, next) => {
+  let client;
+  let committing = false;
+  let committed = false;
+  let discard = false;
+  const afterCommit = [];
+  const removed = new Set();
   try {
   const mid = parseInt(req.params.mid, 10);
-  const { rows } = await db.query('SELECT * FROM memories WHERE id=$1 AND family_id=$2', [mid, req.family.id]);
-  if (!rows.length) return res.status(404).render('view-layout', { page: 'view-error', title: '404', message: req.t('not_found') });
-  const old = rows[0];
+  const { rows } = await db.query('SELECT *, xmin::text AS edit_revision FROM memories WHERE id=$1 AND family_id=$2', [mid, req.family.id]);
+  if (!rows.length) {
+    cleanupUploads(req.files);
+    return res.status(404).render('view-layout', { page: 'view-error', title: '404', message: req.t('not_found') });
+  }
+  const { edit_revision: revision, ...old } = rows[0];
   const b = req.body;
+  req.files = req.files || {};
   const incoming = (req.files && req.files.photo) || [];
   const incomingVideos = (req.files && req.files.video) || [];
   const existing = await loadMemoryPhotos(mid);
@@ -474,17 +486,59 @@ router.post('/:mid', canWrite, (req, res, next) => {
   // Validate a replacement document before changing the existing memory/files.
   const newDoc = await processDocumentUpload(req);
   await normalizeUploads(req.files, UPLOAD_DIR);
-  // Preserve legacy principal files only after all upload validation succeeds.
-  if (legacyPhoto && incoming.length) await db.query('INSERT INTO memory_photos (memory_id, photo_path, sort_order) VALUES ($1,$2,$3)', [mid, old.photo_path, 0]);
-  if (legacyVideo && incomingVideos.length) await db.query('INSERT INTO memory_videos (memory_id, video_path, sort_order) VALUES ($1,$2,$3)', [mid, old.video_path, 0]);
-  for (const v of existingVideos.filter(v => !keptVideos.includes(v))) {
-    await db.query('DELETE FROM memory_videos WHERE memory_id=$1 AND id=$2', [mid, v.id]);
-    deletePhotoFile(v.video_path); deleteVideoThumb(path.join(UPLOAD_DIR, path.basename(v.video_path)));
+  const videoUrl = (b.video_url || '').trim() || null;
+  const photoUrl = (b.photo_url || '').trim() || null;
+  const urlChanged = videoUrl !== (old.video_url || null);
+  const photoUrlChanged = photoUrl !== (old.photo_url || null);
+  const title = (b.title || '').trim() || old.title;
+  // Documento: reemplazo, eliminación o se conserva el anterior.
+  let docPath = old.doc_path, docName = old.doc_name, docText = old.doc_text || '';
+  if (newDoc) {
+    if (old.doc_path) removed.add(old.doc_path);
+    docPath = newDoc.docPath; docName = newDoc.docName; docText = newDoc.docText;
+  } else if (b.doc_remove === '1' && old.doc_path) {
+    if (old.doc_path) removed.add(old.doc_path);
+    docPath = null; docName = null; docText = '';
   }
-  await saveMemoryVideos(mid, incomingVideos);
-  const videoGallery = await loadMemoryVideos(mid);
+  const firstPhoto = kept[0]?.photo_path || (legacyPhoto ? old.photo_path : null)
+    || (incoming[0] ? '/uploads/' + incoming[0].filename : null);
+  const firstVideo = keptVideos[0]?.video_path || (legacyVideo ? old.video_path : null)
+    || (incomingVideos[0] ? '/uploads/' + incomingVideos[0].filename : null);
+  const storyForAi = (b.story || '') + (docText ? '\n\n' + docText.slice(0, 2000) : '');
+  const aiComment = req.body.ai_comment_gen === '1'
+    ? (await maybeAiComment(req, {
+        title, story: storyForAi, transcription: b.transcription || '',
+        photo_path: firstPhoto, video_path: firstVideo,
+      })) || (old.ai_comment || '') // si la IA falla, conserva el comentario anterior
+    : (old.ai_comment || '');
+  // Validación, conversión y comentario fuera de la transacción.
+  client = await db.pool.connect();
+  await client.query('BEGIN');
+  const locked = await client.query(
+    'SELECT xmin::text AS edit_revision FROM memories WHERE id=$1 AND family_id=$2 FOR UPDATE',
+    [mid, req.family.id]);
+  const photosNow = await client.query(
+    'SELECT id, photo_path FROM memory_photos WHERE memory_id=$1 ORDER BY sort_order, id FOR UPDATE', [mid]);
+  const videosNow = await client.query(
+    'SELECT id, video_path FROM memory_videos WHERE memory_id=$1 ORDER BY sort_order, id FOR UPDATE', [mid]);
+  if (!locked.rowCount || locked.rows[0].edit_revision !== revision ||
+      JSON.stringify(photosNow.rows) !== JSON.stringify(existing) ||
+      JSON.stringify(videosNow.rows) !== JSON.stringify(existingVideos)) {
+    const conflict = new Error('El recuerdo cambió durante la edición. Vuelve a abrirlo.');
+    conflict.code = 'EDIT_CONFLICT';
+    throw conflict;
+  }
+  // Preserve legacy principal files only after all upload validation succeeds.
+  if (legacyPhoto && incoming.length) await client.query('INSERT INTO memory_photos (memory_id, photo_path, sort_order) VALUES ($1,$2,$3)', [mid, old.photo_path, 0]);
+  if (legacyVideo && incomingVideos.length) await client.query('INSERT INTO memory_videos (memory_id, video_path, sort_order) VALUES ($1,$2,$3)', [mid, old.video_path, 0]);
+  for (const v of existingVideos.filter(v => !keptVideos.includes(v))) {
+    await client.query('DELETE FROM memory_videos WHERE memory_id=$1 AND id=$2', [mid, v.id]);
+    if (v.video_path) removed.add(v.video_path);
+  }
+  await saveMemoryVideos(mid, incomingVideos, client, afterCommit);
+  const videoGallery = await loadMemoryVideos(mid, client);
   // Instantánea de la versión anterior
-  await db.query('INSERT INTO memory_versions (memory_id, data, created_by) VALUES ($1,$2,$3)',
+  await client.query('INSERT INTO memory_versions (memory_id, data, created_by) VALUES ($1,$2,$3)',
     [mid, JSON.stringify(old), req.session.user.id]);
   const interview = {};
   for (const k of ['see', 'who', 'where', 'when', 'remember']) {
@@ -496,61 +550,65 @@ router.post('/:mid', canWrite, (req, res, next) => {
   if (!Array.isArray(removeIds)) removeIds = String(removeIds).split(',').filter(Boolean);
   removeIds = removeIds.map((x) => parseInt(x, 10)).filter(Boolean);
   if (removeIds.length) {
-    const { rows: gone } = await db.query(
+    const { rows: gone } = await client.query(
       `SELECT id, photo_path FROM memory_photos WHERE memory_id=$1 AND id = ANY($2)`, [mid, removeIds]);
-    for (const g of gone) deletePhotoFile(g.photo_path);
-    await db.query(`DELETE FROM memory_photos WHERE memory_id=$1 AND id = ANY($2)`, [mid, removeIds]);
+    for (const g of gone) if (g.photo_path) removed.add(g.photo_path);
+    await client.query(`DELETE FROM memory_photos WHERE memory_id=$1 AND id = ANY($2)`, [mid, removeIds]);
   }
   if (req.files && req.files.photo && req.files.photo.length) {
-    await saveMemoryPhotos(mid, req.files.photo, true);
+    await saveMemoryPhotos(mid, req.files.photo, true, client);
   }
-  const { rows: gallery } = await db.query(
+  const { rows: gallery } = await client.query(
     'SELECT photo_path FROM memory_photos WHERE memory_id=$1 ORDER BY sort_order, id', [mid]);
   const galleryTouched = (req.files && req.files.photo && req.files.photo.length > 0) || removeIds.length > 0;
   const photo = galleryTouched ? (gallery.length ? gallery[0].photo_path : null) : old.photo_path;
   const audio = req.files && req.files.audio ? '/uploads/' + req.files.audio[0].filename : old.audio_path;
   const videoTouched = incomingVideos.length || existingVideos.length !== keptVideos.length;
   const video = videoTouched ? (videoGallery[0] ? videoGallery[0].video_path : null) : old.video_path;
-  const videoUrl = (b.video_url || '').trim() || null;
-  const photoUrl = (b.photo_url || '').trim() || null;
-  const urlChanged = videoUrl !== (old.video_url || null);
-  const photoUrlChanged = photoUrl !== (old.photo_url || null);
   const dlStatus = video ? 'ready' : (videoUrl && urlChanged ? 'pending' : (old.video_dl_status || 'ready'));
   const photoDlStatus = photo ? 'ready' : (photoUrl && photoUrlChanged ? 'pending' : (old.photo_dl_status || 'ready'));
-  const title = (b.title || '').trim() || old.title;
-  // Documento: reemplazo, eliminación o se conserva el anterior.
-  let docPath = old.doc_path, docName = old.doc_name, docText = old.doc_text || '';
-  if (newDoc) {
-    deleteDocFile(old.doc_path);
-    docPath = newDoc.docPath; docName = newDoc.docName; docText = newDoc.docText;
-  } else if (b.doc_remove === '1' && old.doc_path) {
-    deleteDocFile(old.doc_path);
-    docPath = null; docName = null; docText = '';
-  }
-  const storyForAi = (b.story || '') + (docText ? '\n\n' + docText.slice(0, 2000) : '');
-  const aiComment = req.body.ai_comment_gen === '1'
-    ? (await maybeAiComment(req, {
-        title, story: storyForAi, transcription: b.transcription || '',
-        photo_path: photo, video_path: video,
-      })) || (old.ai_comment || '') // si la IA falla, conserva el comentario anterior
-    : (old.ai_comment || '');
-  await db.query(
+  const updated = await client.query(
     `UPDATE memories SET title=$1, story=$2, transcription=$3, place=$4, memory_date=$5, date_precision=$6,
       photo_path=$7, audio_path=$8, video_path=$9, video_url=$10, video_dl_status=$11,
       video_dl_error=CASE WHEN $11='pending' THEN NULL ELSE video_dl_error END,
       photo_url=$12, photo_dl_status=$13,
       photo_dl_error=CASE WHEN $13='pending' THEN NULL ELSE photo_dl_error END,
       interview=$14, status=$15, updated_at=now(),
-      doc_path=$17, doc_name=$18, doc_text=$19, ai_comment=$20 WHERE id=$16`,
+      doc_path=$17, doc_name=$18, doc_text=$19, ai_comment=$20 WHERE id=$16 AND family_id=$21`,
     [title, b.story || '', b.transcription || '', (b.place || '').trim(), (b.memory_date || '').trim() || null,
      ['exact', 'approx', 'unknown'].includes(b.date_precision) ? b.date_precision : 'unknown',
      photo, audio, video, videoUrl, dlStatus, photoUrl, photoDlStatus,
      JSON.stringify(interview), b.status === 'pending' ? 'pending' : 'complete', mid,
-     docPath, docName, docText, aiComment]
+     docPath, docName, docText, aiComment, req.family.id]
   );
-  await db.query('DELETE FROM memory_people WHERE memory_id=$1', [mid]);
+  if (updated.rowCount !== 1) throw new Error('Edit lost its target');
+  await client.query('DELETE FROM memory_people WHERE memory_id=$1', [mid]);
   for (const pid of personIds(b)) {
-    await db.query('INSERT INTO memory_people (memory_id, person_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [mid, pid]);
+    await client.query('INSERT INTO memory_people (memory_id, person_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [mid, pid]);
+  }
+  // Si se pierde la conexión al confirmar, conservar ambos juegos de archivos.
+  committing = true;
+  const saved = await client.query('COMMIT');
+  if (saved.command !== 'COMMIT') throw new Error('Guardado sin confirmar');
+  committed = true;
+  client.release();
+  client = null;
+  for (const task of afterCommit) {
+    Promise.resolve().then(task).catch(() => console.warn('[edit] miniatura pendiente'));
+  }
+  for (const file of removed) {
+    try {
+      if (file !== '/uploads/' + path.basename(file)) continue;
+      const refs = await db.query(
+        `SELECT 1 FROM memories WHERE $1 IN (photo_path, video_path, audio_path, doc_path)
+         UNION ALL SELECT 1 FROM memory_photos WHERE photo_path=$1
+         UNION ALL SELECT 1 FROM memory_videos WHERE video_path=$1 LIMIT 1`, [file]);
+      if (refs.rowCount !== 0) continue;
+      deletePhotoFile(file);
+      if (existingVideos.some(v => v.video_path === file)) {
+        deleteVideoThumb(path.join(UPLOAD_DIR, path.basename(file)));
+      }
+    } catch (_) { console.warn('[edit] limpieza pendiente'); }
   }
   const doneEditUrl = `/families/${req.family.id}/memories/${mid}`;
   // Nueva URL de video: descargar en segundo plano.
@@ -561,10 +619,28 @@ router.post('/:mid', canWrite, (req, res, next) => {
   req.session.flash = req.t('memory_updated');
   res.redirect(doneEditUrl);
   } catch (e) {
+    if (client && !committed) {
+      if (committing) discard = true;
+      else {
+        try { await client.query('ROLLBACK'); }
+        catch (_) { discard = true; }
+      }
+    }
+    if (committed) return next(e);
+    if (committing) {
+      if (isXhr(req)) return res.status(500).json({ ok: false, error: req.t('upload_server_error') });
+      return next(e);
+    }
     if (e.code === 'DOC_EXTRACTION_FAILED' || /^MEDIA_/.test(e.code || '')) return uploadFail(req, res, e, `/families/${req.family.id}/memories/${req.params.mid}/edit`);
     cleanupUploads(req.files);
+    if (e.code === 'EDIT_CONFLICT') {
+      if (isXhr(req)) return res.status(409).json({ ok: false, error: e.message });
+      return res.status(409).render('view-layout', { page: 'view-error', title: '409', message: e.message });
+    }
     if (isXhr(req)) return res.status(500).json({ ok: false, error: req.t('upload_server_error') });
     return next(e);
+  } finally {
+    if (client && !committed) client.release(discard);
   }
 });
 
