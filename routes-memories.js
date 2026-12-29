@@ -224,28 +224,76 @@ function personIds(body) {
 // hasta que termina ('ready') o falla ('error', con el motivo en video_dl_error).
 function queueVideoDownload(memoryId, url) {
   if (!url || !isSupportedVideoUrl(url)) return;
-  (async () => {
-    const fname = Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.mp4';
-    const dest = path.join(UPLOAD_DIR, fname);
-    const r = await downloadVideoUrl(url, dest);
-    if (r.ok && (await loadMemoryPhotos(memoryId)).length + (await loadMemoryVideos(memoryId)).length >= PHOTO_MAX_COUNT) {
-      deletePhotoFile('/uploads/' + fname); r.ok = false; r.error = 'Maximum 10 photos and videos per memory';
+  return attachVideo(memoryId, url).catch(e => console.error('[video-url]', e.message));
+}
+
+async function attachVideo(memoryId, url) {
+  const dest = path.join(UPLOAD_DIR, require('node:crypto').randomUUID() + '.mp4');
+  let view, client, committing = false, discard = false;
+  let reason = 'download-failed';
+  try {
+    const result = await downloadVideoUrl(url, dest);
+    if (!result.ok) {
+      reason = result.error || reason;
+      throw new Error('Download failed');
     }
-    if (r.ok) {
-      await saveMemoryVideos(memoryId, [{ filename: fname }]);
-      await db.query(
-        `UPDATE memories SET video_path=$1, video_dl_status='ready', video_dl_error=NULL, updated_at=now() WHERE id=$2`,
-        ['/uploads/' + fname, memoryId]
-      );
-      ensureVideoThumb(dest);
-    } else {
-      try { fs.unlinkSync(dest); } catch (e) { /* noop */ }
-      await db.query(
-        `UPDATE memories SET video_dl_status='error', video_dl_error=$1, updated_at=now() WHERE id=$2`,
-        [String(r.error || 'download-failed').slice(0, 500), memoryId]
-      );
+    // Conservar el original y vincular solo la copia H.264/AAC.
+    view = await normalizeMedia(dest, 'video');
+    reason = 'No se pudo guardar el video.';
+    client = await db.pool.connect();
+    await client.query('BEGIN');
+    const current = await client.query(
+      `SELECT photo_path, video_path FROM memories
+       WHERE id=$1 AND video_url=$2 AND video_dl_status='pending' FOR UPDATE`, [memoryId, url]);
+    if (!current.rowCount) {
+      // Se reemplazó la URL, se eliminó el recuerdo o terminó otro intento.
+      await client.query('ROLLBACK');
+      return;
     }
-  })().catch((e) => console.error('[video-url]', e.message));
+    const old = current.rows[0];
+    const photos = await loadMemoryPhotos(memoryId, client);
+    const videos = await loadMemoryVideos(memoryId, client);
+    if ((photos.length || Number(!!old.photo_path)) + (videos.length || Number(!!old.video_path)) >= PHOTO_MAX_COUNT) {
+      reason = 'Maximum 10 photos and videos per memory';
+      throw new Error(reason);
+    }
+    if (!videos.length && old.video_path) {
+      await client.query('INSERT INTO memory_videos (memory_id, video_path, sort_order) VALUES ($1,$2,0)', [memoryId, old.video_path]);
+    }
+    const videoPath = '/uploads/' + view.filename;
+    await client.query(
+      `INSERT INTO memory_videos (memory_id, video_path, sort_order)
+       SELECT $1::integer, $2, COALESCE(MAX(sort_order), -1) + 1 FROM memory_videos WHERE memory_id=$1`,
+      [memoryId, videoPath]);
+    await client.query(
+      `UPDATE memories SET video_path=$1, video_dl_status='ready', video_dl_error=NULL, updated_at=now() WHERE id=$2`,
+      [videoPath, memoryId]);
+    committing = true;
+    const saved = await client.query('COMMIT');
+    if (saved.command !== 'COMMIT') {
+      committing = false;
+      throw new Error('Video not committed');
+    }
+    ensureVideoThumb(view.path).catch(() => console.warn('[video-url] miniatura pendiente'));
+  } catch (err) {
+    if (committing) discard = true;
+    else if (client) {
+      try { await client.query('ROLLBACK'); } catch { discard = true; }
+    }
+    if (client) { client.release(discard); client = null; }
+    if (/^MEDIA_/.test(err.code || '')) reason = mediaErrorMessage(err, 'es');
+    await db.query(
+      `UPDATE memories SET video_dl_status='error', video_dl_error=$1, updated_at=now()
+       WHERE id=$2 AND video_url=$3 AND video_dl_status='pending'`,
+      [String(reason).slice(0, 500), memoryId, url]);
+  } finally {
+    if (client) client.release();
+    if (!committing) {
+      for (const f of [dest, view?.path].filter(Boolean)) {
+        await fs.promises.rm(f, { force: true }).catch(() => console.warn('[video-url] limpieza pendiente'));
+      }
+    }
+  }
 }
 
 // Descarga en segundo plano la foto de una URL y la adjunta al recuerdo.
@@ -565,7 +613,8 @@ router.post('/:mid', canWrite, (req, res, next) => {
   const audio = req.files && req.files.audio ? '/uploads/' + req.files.audio[0].filename : old.audio_path;
   const videoTouched = incomingVideos.length || existingVideos.length !== keptVideos.length;
   const video = videoTouched ? (videoGallery[0] ? videoGallery[0].video_path : null) : old.video_path;
-  const dlStatus = video ? 'ready' : (videoUrl && urlChanged ? 'pending' : (old.video_dl_status || 'ready'));
+  const downloadVideo = videoUrl && urlChanged && !incomingVideos.length;
+  const dlStatus = downloadVideo ? 'pending' : (!videoUrl || incomingVideos.length ? 'ready' : (old.video_dl_status || 'ready'));
   const photoDlStatus = photo ? 'ready' : (photoUrl && photoUrlChanged ? 'pending' : (old.photo_dl_status || 'ready'));
   const updated = await client.query(
     `UPDATE memories SET title=$1, story=$2, transcription=$3, place=$4, memory_date=$5, date_precision=$6,
@@ -612,7 +661,7 @@ router.post('/:mid', canWrite, (req, res, next) => {
   }
   const doneEditUrl = `/families/${req.family.id}/memories/${mid}`;
   // Nueva URL de video: descargar en segundo plano.
-  if (videoUrl && urlChanged && !req.files.video) queueVideoDownload(mid, videoUrl);
+  if (downloadVideo) queueVideoDownload(mid, videoUrl);
   // Nueva URL de foto: descargar en segundo plano.
   if (photoUrl && photoUrlChanged && !req.files.photo) queueImageDownload(mid, photoUrl);
   if (isXhr(req)) return res.json({ ok: true, redirect: doneEditUrl });

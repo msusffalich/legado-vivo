@@ -15,6 +15,8 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const db = require('./db');
+const { randomUUID } = require('node:crypto');
+const { normalizeMedia } = require('./media-normalize');
 
 const router = express.Router();
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
@@ -31,19 +33,31 @@ function checkKey(req, res, next) {
   next();
 }
 
-function saveBase64(b64, filename) {
-  if (!b64) return null;
-  const safe = (filename || 'file.bin').replace(/[^a-zA-Z0-9.\-_]/g, '_');
-  const name = Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '-' + safe;
-  const buf = Buffer.from(String(b64).split(',').pop(), 'base64');
-  if (!buf.length || buf.length > 25 * 1024 * 1024) return null;
-  fs.writeFileSync(path.join(UPLOAD_DIR, name), buf);
-  return '/uploads/' + name;
+async function saveBase64(b64, filename, kind, created) {
+  if (b64 == null || b64 === '') return null;
+  const encoded = typeof b64 === 'string' ? b64.replace(/^data:[^,]*;base64,/i, '').replace(/\s/g, '') : '';
+  const buf = Buffer.from(encoded, 'base64');
+  if (!buf.length || !/^[a-zA-Z0-9+/_-]+={0,2}$/.test(encoded) || encoded.replace(/=+$/, '').length % 4 === 1) {
+    throw Object.assign(new Error('Invalid media'), { code: 'MEDIA_INVALID' });
+  }
+  if (buf.length > 25 * 1024 * 1024) {
+    throw Object.assign(new Error('Media too large'), { code: 'MEDIA_TOO_LARGE' });
+  }
+  const safe = String(filename).replace(/[^a-zA-Z0-9._-]/g, '_').slice(-160);
+  const source = path.join(UPLOAD_DIR, randomUUID() + '-' + safe);
+  const file = await fs.promises.open(source, 'wx');
+  created.push(source);
+  try { await file.writeFile(buf); } finally { await file.close(); }
+  const view = await normalizeMedia(source, kind);
+  created.push(view.path);
+  return '/uploads/' + view.filename;
 }
 
-router.post('/drafts', checkKey, async (req, res) => {
+router.post('/drafts', checkKey, (req, res, next) => createDraft(req, res).catch(next));
+
+async function createDraft(req, res) {
   const b = req.body || {};
-  const draftId = (b.draftId || '').trim();
+  const draftId = typeof b.draftId === 'string' ? b.draftId.trim() : '';
   const familyId = parseInt(b.familyId, 10);
   if (!draftId) return res.status(400).json({ ok: false, error: 'draftId required' });
   if (!familyId) return res.status(400).json({ ok: false, error: 'familyId required' });
@@ -54,23 +68,30 @@ router.post('/drafts', checkKey, async (req, res) => {
   const { rows: dup } = await db.query('SELECT id FROM memories WHERE bridge_draft_id=$1', [draftId]);
   if (dup.length) return res.json({ ok: true, memoryId: dup[0].id, duplicate: true });
 
-  const photo = saveBase64(b.photoBase64, b.photoFilename || 'photo.jpg');
-  const audio = saveBase64(b.audioBase64, b.audioFilename || 'audio.ogg');
-  const story = b.text || b.story || '';
-  const title = (b.title || '').trim() || story.split('\n')[0].slice(0, 80) || 'Recuerdo del asistente';
-
-  const client = await db.pool.connect();
+  const created = [];
+  let client, committing = false, discard = false;
   try {
+    // Convertir antes de reservar una conexión o abrir la transacción.
+    const photo = await saveBase64(b.photoBase64, b.photoFilename || 'photo.jpg', 'photo', created);
+    const audio = await saveBase64(b.audioBase64, b.audioFilename || 'audio.ogg', 'audio', created);
+    const story = b.text || b.story || '';
+    const title = (b.title || '').trim() || story.split('\n')[0].slice(0, 80) || 'Recuerdo del asistente';
+    client = await db.pool.connect();
     await client.query('BEGIN');
     const { rows } = await client.query(
       `INSERT INTO memories (family_id, title, story, transcription, place, memory_date, date_precision,
         photo_path, audio_path, status, bridge_draft_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10) RETURNING id`,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10) ON CONFLICT (bridge_draft_id) DO NOTHING RETURNING id`,
       [familyId, title, story, b.transcription || '', (b.place || '').trim() || '',
        (b.date || '').trim() || null,
        ['exact', 'approx'].includes(b.datePrecision) ? b.datePrecision : 'unknown',
        photo, audio, draftId]
     );
+    if (!rows.length) {
+      const existing = await client.query('SELECT id FROM memories WHERE bridge_draft_id=$1', [draftId]);
+      await client.query('ROLLBACK');
+      return res.json({ ok: true, memoryId: existing.rows[0].id, duplicate: true });
+    }
     const mid = rows[0].id;
     if (photo) {
       await client.query('INSERT INTO memory_photos (memory_id, photo_path, sort_order) VALUES ($1,$2,0)', [mid, photo]);
@@ -88,14 +109,31 @@ router.post('/drafts', checkKey, async (req, res) => {
       }
       await client.query('INSERT INTO memory_people (memory_id, person_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [mid, pid]);
     }
-    await client.query('COMMIT');
+    // Si se pierde la respuesta del COMMIT, los archivos ya podrían estar en uso.
+    committing = true;
+    const saved = await client.query('COMMIT');
+    if (saved.command !== 'COMMIT') {
+      committing = false;
+      throw new Error('Draft not committed');
+    }
     res.json({ ok: true, memoryId: mid, duplicate: false });
   } catch (err) {
-    await client.query('ROLLBACK');
+    if (committing) discard = true;
+    else if (client) {
+      try { await client.query('ROLLBACK'); } catch { discard = true; }
+    }
+    if (/^MEDIA_/.test(err.code || '')) {
+      const status = ['MEDIA_BUSY','MEDIA_TIMEOUT','MEDIA_ENGINE_MISSING'].includes(err.code)
+        ? 503 : err.code === 'MEDIA_TOO_LARGE' ? 413 : 422;
+      return res.status(status).json({ ok: false, error: err.code });
+    }
     throw err;
   } finally {
-    client.release();
+    if (client) client.release(discard);
+    if (!committing) {
+      for (const f of created) await fs.promises.unlink(f).catch(() => console.warn('[bridge] limpieza pendiente'));
+    }
   }
-});
+}
 
 module.exports = router;
