@@ -18,7 +18,7 @@ function cleanTheme(v) {
 async function withPeople(rows) {
   for (const m of rows) {
     const { rows: p } = await db.query(
-      'SELECT p.name FROM persons p JOIN memory_people mp ON mp.person_id=p.id WHERE mp.memory_id=$1 ORDER BY p.name', [m.id]);
+      'SELECT p.name FROM persons p JOIN memory_people mp ON mp.person_id=p.id WHERE mp.memory_id=$1 AND p.family_id=$2 ORDER BY p.name', [m.id, m.family_id]);
     m.people_names = p.map((x) => x.name).join(', ');
   }
   return rows;
@@ -32,7 +32,7 @@ async function builderData(familyId) {
   const { rows: pers } = await db.query('SELECT id, name FROM persons WHERE family_id=$1 ORDER BY name', [familyId]);
   const persById = new Map(pers.map((p) => [p.id, p.name]));
   const { rows: mp } = await db.query(
-    'SELECT mp.memory_id, mp.person_id FROM memory_people mp JOIN memories m ON m.id=mp.memory_id WHERE m.family_id=$1',
+    'SELECT mp.memory_id, mp.person_id FROM memory_people mp JOIN memories m ON m.id=mp.memory_id JOIN persons p ON p.id=mp.person_id AND p.family_id=m.family_id WHERE m.family_id=$1',
     [familyId]);
   const byMem = {};
   for (const r of mp) { (byMem[r.memory_id] = byMem[r.memory_id] || []).push(r.person_id); }
@@ -69,7 +69,7 @@ async function cleanBlocks(familyId, rawJson) {
   const ids = blocks.filter((b) => b.type === 'memory').map((b) => b.id);
   let ok = new Set();
   if (ids.length) {
-    const { rows } = await db.query('SELECT id FROM memories WHERE family_id=$1 AND id = ANY($2)', [familyId, ids]);
+    const { rows } = await db.query("SELECT id FROM memories WHERE family_id=$1 AND id = ANY($2) AND status='complete'", [familyId, ids]);
     ok = new Set(rows.map((r) => r.id));
   }
   return blocks.filter((b) => {
@@ -87,7 +87,7 @@ async function resolveItems(blocks, familyId) {
   const ids = blocksMemoryIds(blocks);
   const byId = new Map();
   if (ids.length) {
-    const { rows } = await db.query('SELECT * FROM memories WHERE id = ANY($1) AND family_id=$2', [ids, familyId]);
+    const { rows } = await db.query("SELECT * FROM memories WHERE id = ANY($1) AND family_id=$2 AND status='complete'", [ids, familyId]);
     for (const m of rows) byId.set(m.id, m);
     await withPeople([...byId.values()]);
     const { rows: photos } = await db.query(
@@ -163,12 +163,15 @@ router.get('/:aid/edit', canWrite, async (req, res) => {
   const blocks = normalizeBlocks(album.memory_ids);
   const { memories, persons } = await builderData(req.family.id);
   const byId = new Map(memories.map((m) => [m.id, m]));
-  const picks = [];
+  const picks = [], used = new Set();
   for (const b of blocks) {
     if (b.type === 'story') picks.push({ kind: 'story', title: b.title, text: b.text });
-    else if (byId.has(b.id)) { const m = byId.get(b.id); m._checked = true; picks.push({ kind: 'memory', m, checked: true }); byId.delete(b.id); }
+    else if (byId.has(b.id)) {
+      picks.push({ kind: 'memory', m: byId.get(b.id), checked: true });
+      used.add(b.id);
+    }
   }
-  for (const m of byId.values()) picks.push({ kind: 'memory', m, checked: false });
+  for (const m of byId.values()) if (!used.has(m.id)) picks.push({ kind: 'memory', m, checked: false });
   res.render('view-layout', {
     page: 'view-album-new', title: req.t('edit_album'),
     family: req.family, membership: req.membership,
@@ -244,7 +247,7 @@ router.get('/:aid/download-md', async (req, res, next) => {
     const album = rows[0], blocks = normalizeBlocks(album.memory_ids), ids = blocksMemoryIds(blocks);
     const byId = new Map();
     if (ids.length) {
-      const { rows: memories } = await db.query('SELECT m.*, m.memory_date::text AS memory_date FROM memories m WHERE m.id = ANY($1) AND m.family_id=$2', [ids, req.family.id]);
+      const { rows: memories } = await db.query("SELECT m.*, m.memory_date::text AS memory_date FROM memories m WHERE m.id = ANY($1) AND m.family_id=$2 AND m.status='complete'", [ids, req.family.id]);
       const { rows: people } = await db.query('SELECT mp.memory_id, p.name FROM memory_people mp JOIN persons p ON p.id=mp.person_id JOIN memories m ON m.id=mp.memory_id WHERE mp.memory_id = ANY($1) AND m.family_id=$2 AND p.family_id=$2 ORDER BY p.name', [ids, req.family.id]);
       for (const m of memories) byId.set(m.id, { ...m, people: [] });
       for (const p of people) if (byId.has(p.memory_id)) byId.get(p.memory_id).people.push(p.name);

@@ -202,21 +202,26 @@ function uploadFail(req, res, err, fallback) {
 
 async function peopleNames(familyId, memoryId) {
   const { rows } = await db.query(
-    'SELECT p.name FROM persons p JOIN memory_people mp ON mp.person_id = p.id WHERE mp.memory_id=$1 ORDER BY p.name',
-    [memoryId]
+    'SELECT p.name FROM persons p JOIN memory_people mp ON mp.person_id = p.id WHERE mp.memory_id=$1 AND p.family_id=$2 ORDER BY p.name',
+    [memoryId, familyId]
   );
   return rows.map((r) => r.name).join(', ');
 }
 
 async function withPeople(rows) {
-  for (const r of rows) r.people_names = await peopleNames(null, r.id);
+  for (const r of rows) r.people_names = await peopleNames(r.family_id, r.id);
   return rows;
 }
 
-function personIds(body) {
+async function personIds(body, familyId, connection) {
   let ids = body.person_ids || [];
   if (!Array.isArray(ids)) ids = [ids];
-  return ids.map((x) => parseInt(x, 10)).filter(Boolean);
+  ids = [...new Set(ids.map((x) => parseInt(x, 10)).filter(Boolean))];
+  if (!ids.length) return ids;
+  const { rows } = await connection.query(
+    'SELECT id FROM persons WHERE family_id=$1 AND id = ANY($2)', [familyId, ids]);
+  if (rows.length !== ids.length) throw new Error('Selección de personas no válida');
+  return ids;
 }
 
 // Descarga en segundo plano el video de una URL y lo adjunta al recuerdo.
@@ -417,6 +422,7 @@ router.post('/', canWrite, (req, res, next) => {
     title, story: storyForAi, transcription: b.transcription || '',
     photo_path: photo, video_path: video,
   });
+  const linkedPeople = await personIds(b, req.family.id, db);
   const { rows } = await db.query(
     `INSERT INTO memories (family_id, title, story, transcription, place, memory_date, date_precision,
       photo_path, audio_path, video_path, video_url, video_dl_status,
@@ -431,7 +437,7 @@ router.post('/', canWrite, (req, res, next) => {
      doc ? doc.docPath : null, doc ? doc.docName : null, doc ? doc.docText : '', aiComment]
   );
   const mid = rows[0].id;
-  for (const pid of personIds(b)) {
+  for (const pid of linkedPeople) {
     await db.query('INSERT INTO memory_people (memory_id, person_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [mid, pid]);
   }
   // Galería: todas las fotos subidas (la primera también es photo_path).
@@ -462,11 +468,11 @@ router.get('/:mid', async (req, res) => {
   const { rows } = await db.query('SELECT * FROM memories WHERE id=$1 AND family_id=$2', [mid, req.family.id]);
   if (!rows.length) return res.status(404).render('view-layout', { page: 'view-error', title: '404', message: req.t('not_found') });
   const m = rows[0];
-  m.people_names = await peopleNames(null, m.id);
+  m.people_names = await peopleNames(m.family_id, m.id);
   m.photos = await loadMemoryPhotos(mid);
   m.videos = await loadMemoryVideos(mid);
   const { rows: ppl } = await db.query(
-    'SELECT p.* FROM persons p JOIN memory_people mp ON mp.person_id=p.id WHERE mp.memory_id=$1 ORDER BY p.name', [mid]);
+    'SELECT p.* FROM persons p JOIN memory_people mp ON mp.person_id=p.id WHERE mp.memory_id=$1 AND p.family_id=$2 ORDER BY p.name', [mid, req.family.id]);
   const { rows: author } = await db.query('SELECT name FROM users WHERE id=$1', [m.created_by]);
   const { rows: versions } = await db.query('SELECT * FROM memory_versions WHERE memory_id=$1 ORDER BY created_at DESC', [mid]);
   res.render('view-layout', {
@@ -483,7 +489,7 @@ router.get('/:mid/edit', canWrite, async (req, res) => {
   const { rows } = await db.query('SELECT * FROM memories WHERE id=$1 AND family_id=$2', [mid, req.family.id]);
   if (!rows.length) return res.status(404).render('view-layout', { page: 'view-error', title: '404', message: req.t('not_found') });
   const { rows: persons } = await db.query('SELECT * FROM persons WHERE family_id=$1 ORDER BY name', [req.family.id]);
-  const { rows: linked } = await db.query('SELECT person_id FROM memory_people WHERE memory_id=$1', [mid]);
+  const { rows: linked } = await db.query('SELECT mp.person_id FROM memory_people mp JOIN persons p ON p.id=mp.person_id WHERE mp.memory_id=$1 AND p.family_id=$2', [mid, req.family.id]);
   const photos = await loadMemoryPhotos(mid);
   const videos = await loadMemoryVideos(mid);
   res.render('view-layout', {
@@ -631,8 +637,9 @@ router.post('/:mid', canWrite, (req, res, next) => {
      docPath, docName, docText, aiComment, req.family.id]
   );
   if (updated.rowCount !== 1) throw new Error('Edit lost its target');
+  const linkedPeople = await personIds(b, req.family.id, client);
   await client.query('DELETE FROM memory_people WHERE memory_id=$1', [mid]);
-  for (const pid of personIds(b)) {
+  for (const pid of linkedPeople) {
     await client.query('INSERT INTO memory_people (memory_id, person_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [mid, pid]);
   }
   // Si se pierde la conexión al confirmar, conservar ambos juegos de archivos.

@@ -9,7 +9,7 @@ const router = express.Router({ mergeParams: true });
 async function withPeople(rows) {
   for (const m of rows) {
     const { rows: p } = await db.query(
-      'SELECT p.name FROM persons p JOIN memory_people mp ON mp.person_id=p.id WHERE mp.memory_id=$1 ORDER BY p.name', [m.id]);
+      'SELECT p.name FROM persons p JOIN memory_people mp ON mp.person_id=p.id WHERE mp.memory_id=$1 AND p.family_id=$2 ORDER BY p.name', [m.id, m.family_id]);
     m.people_names = p.map((x) => x.name).join(', ');
   }
   return rows;

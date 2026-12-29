@@ -9,6 +9,7 @@ const fs = require('fs');
 const db = require('./db');
 const { runMigrations } = require('./migrate');
 const { t, pickLang } = require('./i18n');
+const { memoryDateLabel } = require('./album-media');
 const { requireAuth, loadFamily } = require('./mw');
 
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
@@ -74,12 +75,7 @@ async function main() {
     const locale = lang === 'en' ? 'en-US' : 'es-ES';
     res.locals.fmtDate = (iso) => iso ? new Date(iso).toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' }) : '';
     res.locals.fmtDateTime = (iso) => iso ? new Date(iso).toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-    res.locals.fmtMemDate = (m) => {
-      const iso = res.locals.memDateISO(m);
-      if (!iso) return t(lang, 'no_date');
-      const s = new Date(iso + 'T12:00:00').toLocaleDateString(locale, { year: 'numeric', month: 'long', day: 'numeric' });
-      return m.date_precision === 'approx' ? (lang === 'en' ? 'c. ' : 'aprox. ') + s : s;
-    };
+    res.locals.fmtMemDate = (m) => memoryDateLabel(m, lang);
     // Normaliza DATE de Postgres (Date) o string a 'AAAA-MM-DD'
     res.locals.memDateISO = (m) => {
       const d = m && m.memory_date;

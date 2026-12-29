@@ -58,7 +58,9 @@
   </div>
 <% } else { %>
   <h2><%= t('memories') %></h2>
-  <p><a class="btn" href="/families/<%= family.id %>/memories/new"><%= t('new_memory') %></a>
+  <p><% if (['admin', 'collaborator'].includes(membership.role)) { %>
+     <a class="btn" href="/families/<%= family.id %>/memories/new"><%= t('new_memory') %></a>
+     <% } %>
      <a class="btn ghost" href="/families/<%= family.id %>/memories"><%= t('view') %> →</a></p>
   <% if (!recent.length) { %><p class="muted"><%= t('no_memories') %></p><% } %>
   <div class="grid">

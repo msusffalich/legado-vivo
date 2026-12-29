@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const { t } = require('./i18n');
 const { ensureVideoThumb } = require('./video-thumb');
-const { visuals, localFile } = require('./album-media');
+const { visuals, localFile, memoryDateLabel } = require('./album-media');
 const { themeOf } = require('./album-themes');
 
 const UPLOAD_DIR = () => process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
@@ -16,16 +16,6 @@ const INK = '#2b2118';
 const MUTED = '#6b5b4c';
 const FAINT = '#8a7a68';
 const RULE = '#ddd2bf';
-
-function fmtDate(m, lang) {
-  const d0 = m.memory_date;
-  const iso = d0 instanceof Date ? (isNaN(d0) ? '' : d0.toISOString().slice(0, 10)) : String(d0 || '').slice(0, 10);
-  if (!iso) return t(lang, 'no_date');
-  const d = new Date(iso + 'T12:00:00');
-  const s = d.toLocaleDateString(lang === 'en' ? 'en-US' : 'es-ES', { year: 'numeric', month: 'long', day: 'numeric' });
-  if (m.date_precision === 'approx') return (lang === 'en' ? 'c. ' : 'aprox. ') + s;
-  return s;
-}
 
 function fmtAlbumDate(dt, lang) {
   const d = dt instanceof Date ? dt : new Date(dt);
@@ -362,7 +352,7 @@ async function drawMemory(doc, { m, idx, total, albumTitle, lang, theme }) {
   doc.moveDown(0.3);
   doc.fontSize(20).fillColor(INK).text(m.title || '—');
   drawDivider(doc, theme);
-  const meta = [fmtDate(m, lang), m.place].filter(Boolean).join(' · ');
+  const meta = [memoryDateLabel(m, lang), m.place].filter(Boolean).join(' · ');
   doc.fontSize(11).fillColor(MUTED).text(meta);
   if (m.people_names) doc.text(`${t(lang, 'people_label')}: ${m.people_names}`);
   doc.moveDown(0.8);
