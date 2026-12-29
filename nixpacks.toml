@@ -6,5 +6,6 @@
 # Nixpacks autodetecta para Node; por eso se repiten nodejs_24 y npm-9_x
 # (los que salen en el plan de build). Las fases install (npm ci) y start
 # (node server.js) se mantienen del proveedor.
+# FFmpeg aporta ffprobe para distinguir medios compatibles antes de exportar.
 [phases.setup]
-nixPkgs = ["nodejs_24", "npm-9_x", "python3", "imagemagick", "libraw"]
+nixPkgs = ["nodejs_24", "npm-9_x", "python3", "imagemagick", "libraw", "ffmpeg"]

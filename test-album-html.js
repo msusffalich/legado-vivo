@@ -93,9 +93,19 @@ test('HTML export covers legacy/current albums, galleries, media and access cont
       const entries = unzipStored(bytes), html = entries.get('album.html').toString('utf8');
       assert.equal((html.match(/<img /g) || []).length, 2);
       assert.equal((html.match(/<video /g) || []).length, 2);
-      assert.match(html, /data:video\/mp4;base64,/); assert.match(html, /data:audio\/mpeg;base64,/);
+      // Compatible legacy files are streamed as ZIP entries. Without ffprobe
+      // the conservative fallback still embeds the transcoded video.
+      const videos = [...entries].filter(([name]) => name.startsWith('medios/video-'));
+      if (spawnSync(process.env.FFPROBE_PATH || 'ffprobe', ['-version']).status === 0) {
+        assert.equal(videos.length, 2);
+        for (const [name, data] of videos) {
+          assert(html.includes('src="' + name + '"'));
+          assert.deepEqual(data, fs.readFileSync(path.join(uploadDir, 'video.mp4')));
+        }
+      } else assert.match(html, /data:video\/mp4;base64,/);
+      assert.match(html, /data:audio\/mpeg;base64,/);
       assert.match(html, /&lt;script&gt;never execute&lt;\/script&gt;/);
-      assert.equal(entries.get('medios/archivo-0001.txt').toString(), 'Original document');
+      assert.equal([...entries].find(([name]) => /^medios\/archivo-\d+\.txt$/.test(name))[1].toString(), 'Original document');
       // Check the actual foreign title. Digits can occur in media, styles or dates.
       assert(!html.includes('Excluded foreign memory'));
       assert.equal((html.match(/<article id=/g) || []).length, id === 2 ? 5 : 4);
@@ -114,6 +124,7 @@ test('HTML export covers legacy/current albums, galleries, media and access cont
     assert(!standalone.includes('Excluded foreign memory'));
     assert.doesNotMatch(standalone,/(?:src|href)="medios\//);
     assert.match(standalone,/data:application\/octet-stream;base64,T3JpZ2luYWwgZG9jdW1lbnQ=/);
+    assert.match(standalone,/data:video\/mp4;base64,/);
     assert.match(standalone,/data:audio\/mpeg;base64,/);
     assert.equal((await request('/3/workshop/1/download-html?single=1')).status,403);
     assert.equal((await request('/2/workshop/1/download-html?single=1',false)).status,302);
@@ -137,5 +148,37 @@ test('HTML export covers legacy/current albums, galleries, media and access cont
     if (oldUploadDir === undefined) delete process.env.UPLOAD_DIR; else process.env.UPLOAD_DIR = oldUploadDir;
     await new Promise(resolve => server.close(resolve));
     fs.rmSync(uploadDir, { recursive: true, force: true });
+  }
+});
+
+test('L02: an MP4 extension alone does not guarantee portable codecs', async () => {
+  const { prepareAlbumHTML } = require('./album-html');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'legado-legacy-'));
+  const file = path.join(dir, 'legacy.mp4');
+  try {
+    const fixture = spawnSync(require('ffmpeg-static'), [
+      '-v', 'error', '-f', 'lavfi', '-i', 'color=s=64x64:d=0.4',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.4',
+      '-c:v', 'mpeg4', '-c:a', 'aac', file
+    ]);
+    assert.equal(fixture.status, 0, String(fixture.stderr));
+    const original = fs.readFileSync(file);
+    const { entries } = await prepareAlbumHTML({
+      uploadDir: dir, family: { id: 1 }, album: { title: 'Test' },
+      items: [{ kind: 'memory', memory: { family_id: 1, video_path: '/uploads/legacy.mp4' } }]
+    });
+    const match = entries[0].data.toString().match(/data:video\/mp4;base64,([^"]+)/);
+    assert(match);
+    const converted = Buffer.from(match[1], 'base64');
+    assert.notDeepEqual(converted, original);
+    assert.deepEqual(fs.readFileSync(file), original);
+    const output = path.join(dir, 'converted.mp4');
+    fs.writeFileSync(output, converted);
+    const check = spawnSync(require('ffmpeg-static'), [
+      '-v', 'error', '-xerror', '-i', output, '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-'
+    ]);
+    assert.equal(check.status, 0, String(check.stderr));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

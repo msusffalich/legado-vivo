@@ -3,7 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
+const probe = require('node:util').promisify(execFile);
 const ejs = require('ejs');
 const { visuals, localFile } = require('./album-media');
 const { themeOf } = require('./album-themes');
@@ -54,6 +55,40 @@ function dateLabel(value, lang, approx) {
   });
 }
 
+// Only reuse legacy files whose container, codecs and metadata are suitable.
+// Keep the conversion path on uncertain results, e.g. if ffprobe is unavailable.
+async function portableMedia(source, kind) {
+  const ext = path.extname(source).toLowerCase();
+  try {
+    if (kind === 'photo') {
+      if (!['.jpg', '.jpeg'].includes(ext)) return false;
+      const info = await require('sharp')(source).metadata();
+      return info.format === 'jpeg' && info.space === 'srgb' &&
+        !info.exif && !info.iptc && !info.xmp && !info.comments?.length;
+    }
+    if (ext !== (kind === 'video' ? '.mp4' : '.mp3')) return false;
+    const { stdout } = await probe(process.env.FFPROBE_PATH || 'ffprobe', [
+      '-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist', kind === 'video' ? 'mov' : 'mp3',
+      '-show_entries', 'format=format_name:format_tags:stream=codec_type,codec_name,codec_tag_string,profile,pix_fmt,channels:stream_tags:stream_side_data=side_data_type',
+      '-of', 'json', source
+    ], { timeout: 10000, maxBuffer: 65536, killSignal: 'SIGKILL' });
+    const { streams, format } = JSON.parse(stdout);
+    // Do not newly include private tags such as location or artist in exports.
+    const technical = new Set(['major_brand','minor_version','compatible_brands','encoder','language','handler_name','vendor_id']);
+    if ([format, ...streams].some(item => item.side_data_list?.length ||
+        Object.keys(item.tags || {}).some(key => !technical.has(key)))) return false;
+    const audio = streams.filter(s => s.codec_type === 'audio');
+    if (kind === 'audio') return format.format_name === 'mp3' && streams.length === 1 && audio[0]?.codec_name === 'mp3';
+    const video = streams.find(s => s.codec_type === 'video');
+    return ['isom','iso2','mp41','mp42','avc1'].includes(format.tags?.major_brand) &&
+      video?.codec_name === 'h264' && video.codec_tag_string === 'avc1' && video.pix_fmt === 'yuv420p' &&
+      streams.length === 1 + audio.length && audio.length <= 1 &&
+      audio.every(a => a.codec_name === 'aac' && a.profile === 'LC' && a.channels <= 2);
+  } catch {
+    return false;
+  }
+}
+
 // Serialize conversion work to avoid exhausting the production server.
 let conversionQueue = Promise.resolve();
 function convertMedia(source, kind) {
@@ -62,8 +97,10 @@ function convertMedia(source, kind) {
     const ext = kind === 'photo' ? '.jpg' : kind === 'audio' ? '.mp3' : '.mp4';
     const output = path.join(dir, 'media' + ext);
     try {
-      const binary = process.env.FFMPEG_PATH || require('ffmpeg-static');
-      const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', source];
+      // Older HEIC originals also need the dedicated decoder used on upload.
+      const heic = kind === 'photo' && /\.(heic|heif|hif)$/i.test(source);
+      const binary = heic ? process.execPath : process.env.FFMPEG_PATH || require('ffmpeg-static');
+      const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-protocol_whitelist', 'file,pipe', '-i', source];
       if (kind === 'photo') args.push('-frames:v', '1', '-vf', 'scale=1920:1920:force_original_aspect_ratio=decrease', '-q:v', '2', '-threads', '1');
       else if (kind === 'audio') args.push('-vn', '-c:a', 'libmp3lame', '-b:a', '160k', '-ac', '2');
       else args.push('-map', '0:v:0', '-map', '0:a:0?', '-vf', 'scale=1280:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1',
@@ -71,7 +108,10 @@ function convertMedia(source, kind) {
         '-c:a', 'aac', '-b:a', '160k', '-ac', '2', '-movflags', '+faststart');
       args.push('-map_metadata', '-1', '-y', output);
       await new Promise((resolve, reject) => {
-        const child = spawn(binary, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+        const command = heic
+          ? ['--max-old-space-size=512', path.join(__dirname, 'media-photo-worker.js'), source, output]
+          : args;
+        const child = spawn(binary, command, { stdio: ['ignore', 'ignore', 'pipe'] });
         let detail = '';
         child.stderr.on('data', chunk => { detail = (detail + chunk).slice(-1500); });
         const timer = setTimeout(() => child.kill('SIGKILL'), 180000);
@@ -110,7 +150,7 @@ async function prepareAlbumHTML({ family, album, items, lang = 'es', uploadDir }
       // Files produced by media-normalize already use browser-compatible codecs.
       // Stream them as ZIP entries without transcoding or holding base64 in RAM.
       const ready = { photo: '.view.jpg', video: '.view.mp4', audio: '.view.mp3' };
-      if (kind !== 'document' && !source.toLowerCase().endsWith(ready[kind])) {
+      if (kind !== 'document' && !source.toLowerCase().endsWith(ready[kind]) && !await portableMedia(source, kind)) {
         const converted = await convertMedia(source, kind).catch(err => { if (err.code !== 'ALBUM_TOO_LARGE') err.code = 'MEDIA_CONVERSION_FAILED'; throw err; });
         embeddedBytes += converted.data.length;
         if (embeddedBytes > 120 * 1024 * 1024) { const err = new Error('Embedded album too large'); err.code = 'ALBUM_TOO_LARGE'; throw err; }
