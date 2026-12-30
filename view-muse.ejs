@@ -1,5 +1,12 @@
 <% const tr = (es,en) => lang === 'en' ? en : es; %>
+<%
+const counts=d=>[d.photo_count+' '+tr('fotos','photos'),d.video_count+' videos',d.audio_count+' audios',d.doc_count+' '+tr('documentos','documents')].join(' · ');
+const limits=tr('Hasta 10 fotos y videos en conjunto, un audio y un documento. Máximo 16 MiB en total.','Up to 10 photos and videos combined, one audio file and one document. Maximum 16 MiB total.');
+%>
 <style>
+.muse video,.muse audio,.muse select{width:100%;max-width:100%}.muse video{max-height:380px;background:#151515}
+.muse .attachment{padding:1em 0;border-top:1px solid #ddd}.muse .attachment img{max-width:100%;max-height:340px;display:block}
+.muse .attachment a{display:inline-block;padding:.55em 0}.muse .actions form{margin:0}
 .muse{max-width:760px;margin:auto}.muse h1{font-size:clamp(1.6rem,5vw,2rem)}
 .muse .eyebrow{font-size:.78rem;letter-spacing:.11em;color:var(--brand);font-weight:700;text-transform:uppercase}
 .muse .badge{background:#e3efe9;color:#205d4a;border-radius:1em;padding:.28em .75em;font-size:.82rem;display:inline-block}
@@ -32,7 +39,7 @@
 <% } %>
 <% if (account.writer) { %>
 <p><%= tr('Usa este mensaje en Muse para configurar el conector. No contiene la clave.','Use this message in Muse to set up the connector. It contains no key.') %></p>
-<textarea id="guide" readonly rows="7" aria-label="Muse"><%= tr('Crea un conector MCP Streamable HTTP llamado Legado en ','Create a Streamable HTTP MCP connector named Legado at ') + endpoint + tr('. Usa Bearer y pídeme la clave solo en el almacén seguro. Si no está disponible, detente. Llama solo a estado_legado y confirma la conexión. En adelante, cuando te pida guardar un recuerdo, crea un borrador privado con crear_borrador. Si tienes los archivos, envíalos desde el cliente. Si no, indica esperaFotos y dame el enlace. Confirma el número de fotos recibidas y el enlace. Si se interrumpe, consulta resultado_legado con la misma referencia.','. Use Bearer and request the key only in secure credential storage. Stop if unavailable. Call only estado_legado and confirm connection. When I ask you to save a memory, use crear_borrador. Transfer available files through the client or set esperaFotos and give me the link. Report the photo count and link. On interruption check resultado_legado using the same reference.') %></textarea>
+<textarea id="guide" readonly rows="7" aria-label="Muse"><%= tr('Actualiza las herramientas de Legado o crea el conector MCP Streamable HTTP en ','Refresh Legado tools or create the Streamable HTTP MCP connector at ') + endpoint + tr('. Conserva la clave Bearer existente. Si falta, solicítala solo en el almacén seguro. Si no está disponible, detente. Llama solo a estado_legado y confirma la conexión. En adelante, cuando te pida guardar un recuerdo, crea un borrador privado con crear_borrador. Si tienes los archivos, envíalos desde el cliente. Si no, indica esperaFotos y dame el enlace. Usa archivos para los originales. Nunca sustituyas videos por fotogramas. Confirma cantidades por tipo y enlace. Si se interrumpe, consulta resultado_legado con la misma referencia.','. Keep the existing Bearer key. Request it only in secure storage if missing. Stop if unavailable. Call only estado_legado and confirm connection. When I ask you to save a memory, use crear_borrador. Transfer available files through the client or set esperaFotos and give me the link. Send originals in archivos. Never replace videos with stills. Report counts by type and link. On interruption check resultado_legado using the same reference.') %></textarea>
 <div class="actions">
 <button type="button" class="btn ghost" data-copy="guide"><%= tr('Copiar mensaje','Copy message') %></button>
 <% if (!secret) { %>
@@ -43,7 +50,7 @@
 <% } %>
 </div>
 <p role="status" id="copy-status"></p>
-<p class="hint"><%= tr('La clave dura 90 días. Permite enviar borradores y consultar recibos. No permite leer fotos, editar ni publicar recuerdos.','The key lasts 90 days. It can send drafts and check receipts. It cannot read photos, edit or publish memories.') %></p>
+<p class="hint"><%= tr('La clave dura 90 días. Por defecto permite enviar borradores y consultar recibos. No permite leer fotos, editar ni publicar recuerdos.','The key lasts 90 days. By default it can send drafts and check receipts. It cannot read photos, edit or publish memories.') %></p>
 <% } else { %><p><%= tr('Necesitas permiso de escritura en una familia para activar Muse.','You need write access to a family to enable Muse.') %></p><% } %>
 <% if (account.expiry) { %>
 <form method="post" action="/muse/revocar" data-confirm="stop">
@@ -52,14 +59,42 @@
 </form>
 <% } %>
 </details>
+<% if (account.expiry && account.writer) { const active=families.find(f=>f.id===account.chosen); %>
+<section class="card">
+<p class="eyebrow"><%= tr('Permiso opcional','Optional permission') %></p>
+<h2><%= tr('Acceso familiar','Family access') %></h2>
+<span class="badge"><%= active?active.name:tr('Desactivado','Off') %></span>
+<p><%= tr('Si eliges una familia, Muse podrá consultar títulos, relatos, personas, fechas y lugares de sus recuerdos completos, listar álbumes, preparar selecciones privadas y pedir descargas con inicio de sesión. No podrá editar, eliminar ni publicar.','Select one family to let Muse read titles, stories, people, dates and places of completed memories, list albums, prepare private selections and request signed-in downloads. It cannot edit, delete or publish.') %></p>
+<form method="post" action="/muse/familia">
+<input type="hidden" name="csrf" value="<%= csrf %>">
+<label><%= tr('Familia autorizada','Authorized family') %>
+<select name="member">
+<option value=""><%= tr('Ninguna · solo borradores','None · drafts only') %></option>
+<% for (const f of families) { %><option value="<%= f.id %>" <%= active===f?'selected':'' %>><%= f.name %></option><% } %>
+</select></label>
+<button class="btn"><%= tr('Guardar permiso','Save permission') %></button>
+</form>
+<p class="hint"><%= tr('Para retirar el acceso, elige Ninguna y guarda. Reemplazar la clave también lo desactiva.','Select None and save to withdraw access. Replacing the key also disables it.') %></p>
+</section>
+<% } %>
+<% if (selections.length) { %>
+<h2><%= tr('Selecciones privadas de álbum','Private album selections') %></h2>
+<% for (const a of selections) { %>
+<div class="card actions"><a href="/families/<%= a.family_id %>/workshop/new?muse=<%= a.id %>"><%= a.title %> · <%= a.name %> →</a>
+<form method="post" action="/muse/seleccion/<%= a.id %>/descartar" data-confirm="selection">
+<input type="hidden" name="csrf" value="<%= csrf %>"><button class="linkbtn danger"><%= tr('Descartar selección','Discard selection') %></button>
+</form></div>
+<% } } %>
+<h2><%= tr('Bandeja privada','Private inbox') %></h2>
+<p class="hint"><%= limits %></p>
 <% if (!drafts.length) { %>
 <div class="card"><h2><%= tr('Tu primer recuerdo','Your first memory') %></h2>
 <p><%= tr('Después de conectar Muse, prueba con «Guarda en Legado un borrador llamado Domingo en Lima con estas dos fotos».','Once connected, tell Muse “Save these two photos to Legado in a draft titled Sunday in Lima.”') %></p></div>
 <% } %>
 <% for (const d of drafts) { %>
 <a class="card rec" href="/muse/d/<%= d.id %>">
-<% if (d.photo_count) { %><img loading="lazy" src="/muse/d/<%= d.id %>/foto/0" alt=""><% } %>
-<div><strong><%= d.title %></strong><small><%= fmtDate(d.created_at) %> · <%= d.wants_photos && !d.photo_count ? tr('Faltan fotos','Waiting for photos') : tr('Fotos recibidas · ','Photos received · ') + d.photo_count %></small></div>
+<% if (d.photo_count) { %><img loading="lazy" src="/muse/d/<%= d.id %>/foto/<%= d.cover %>" alt=""><% } %>
+<div><strong><%= d.title %></strong><small><%= fmtDate(d.created_at) %> · <%= d.wants_photos && !(d.photo_count+d.video_count+d.audio_count+d.doc_count) ? tr('Faltan archivos','Waiting for files') : counts(d) %></small></div>
 <span style="margin-left:auto">→</span></a>
 <% } %>
 <% } else { %>
@@ -69,18 +104,23 @@
 <h1 class="story"><%= draft.title %></h1>
 <p class="hint"><%= [draft.place,draft.event_date].filter(Boolean).join(' · ') %></p>
 <div class="story"><%= draft.story %></div>
-<h2><%= tr('Fotos recibidas · ','Photos received · ') + draft.photo_count %></h2>
-<% if (draft.photo_count) { %>
-<div class="shots">
-<% for (let i=0;i<draft.photo_count;i++) { %>
-<a href="/muse/d/<%= draft.id %>/foto/<%= i %>?original=1" download><img src="/muse/d/<%= draft.id %>/foto/<%= i %>" alt="<%= tr('Descargar original ','Download original ') + (i+1) %>"></a>
-<% } %></div>
+<h2><%= tr('Archivos recibidos','Files received') %></h2>
+<p><%= counts(draft) %></p>
+<% if (draft.kinds.length) { %>
+<% draft.kinds.forEach((kind,i)=>{const src='/muse/d/'+draft.id+'/foto/'+i; %>
+<div class="attachment">
+<% if (kind==='photo') { %><img loading="lazy" src="<%= src %>" alt="<%= tr('Foto','Photo') %>">
+<% } else if (kind==='video') { %><video controls playsinline preload="metadata" src="<%= src %>"></video>
+<% } else if (kind==='audio') { %><audio controls preload="metadata" src="<%= src %>"></audio><% } %>
+<a href="<%= src %>?original=1" download>↓ <%= tr('Descargar original','Download original') %> · <%= ({photo:tr('Foto','Photo'),video:'Video',audio:'Audio',document:tr('Documento','Document')})[kind] %> <%= i+1 %></a>
+</div>
+<% }) %>
 <% } else { %>
 <form action="/muse/d/<%= draft.id %>/fotos" enctype="multipart/form-data" method="post">
 <input type="hidden" name="csrf" value="<%= csrf %>">
-<label><%= tr('Añade tus fotos juntas en un solo envío','Add your photos together in one upload') %>
-<input type="file" name="fotos" accept=".jpg,.jpeg,.heic,.heif,.webp,.avif,.png" multiple required></label>
-<p class="hint"><%= tr('Hasta 10 fotos y 16 MiB en total.','Up to 10 photos and 16 MiB total.') %></p>
+<label><%= tr('Añade tus archivos juntos en un solo envío','Add your files together in one upload') %>
+<input type="file" name="archivos" accept=".mov,.mp4,.m4v,.webm,.mp3,.m4a,.wav,.ogg,.aac,.docx,.pdf,.txt,.md,.jpg,.jpeg,.heic,.heif,.webp,.avif,.png" multiple required></label>
+<p class="hint"><%= limits %></p>
 <button class="btn"><%= tr('Añadir al borrador','Add to draft') %></button>
 </form>
 <% } %>
@@ -114,7 +154,8 @@
   const questions={
     renew:en?'Replace the current key and disconnect Muse?':'¿Reemplazar la clave y desconectar Muse?',
     stop:en?'Disconnect Muse and keep all drafts?':'¿Desconectar Muse y conservar los borradores?',
-    discard:en?'Permanently delete this draft and its photos?':'¿Eliminar definitivamente este borrador y sus fotos?'
+    selection:en?'Discard this selection? Saved albums stay intact.':'¿Descartar esta selección? Se conservan los álbumes guardados.',
+    discard:en?'Permanently delete this draft and its files?':'¿Eliminar definitivamente este borrador y sus archivos?'
   };
   document.querySelectorAll('form[data-confirm]').forEach(f=>f.addEventListener('submit',e=>{
     if(!confirm(questions[f.dataset.confirm]))e.preventDefault();
