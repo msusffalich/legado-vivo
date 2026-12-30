@@ -125,10 +125,27 @@ router.get('/', async (req, res) => {
 
 router.get('/new', canWrite, async (req, res) => {
   const { memories, persons } = await builderData(req.family.id);
+  let museDraft=null;
+  const picks=[];
+  const remaining=new Map(memories.map(m=>[m.id,m]));
+  if (req.query.muse!==undefined) {
+    res.set('Cache-Control','private, no-store');
+    if (typeof req.query.muse!=='string' || !require('./muse-drafts').UUID.test(req.query.muse)) return res.sendStatus(404);
+    museDraft=(await db.query('SELECT id,title,narrative,ids FROM muse_albums WHERE id=$1 AND membership_id=$2',
+      [req.query.muse,req.membership.id])).rows[0];
+    if (!museDraft) return res.sendStatus(404);
+    for (const id of museDraft.ids) {
+      if (!remaining.has(id)) return res.status(409).render('view-layout',{page:'view-error',title:'Muse',
+        message:req.lang==='en'?'A memory is no longer available. Update your selection.':'Un recuerdo ya no está disponible. Actualiza tu selección.'});
+      picks.push({kind:'memory',m:remaining.get(id),checked:true});
+      remaining.delete(id);
+    }
+  }
+  for (const m of remaining.values()) picks.push({kind:'memory',m,checked:false});
   res.render('view-layout', {
     page: 'view-album-new', title: req.t('new_album'),
     family: req.family, membership: req.membership, memories, persons,
-    picks: memories.map((m) => ({ kind: 'memory', m, checked: false })),
+    picks, museDraft,
     album: null, formAction: null, submitLabel: null,
   });
 });
@@ -305,3 +322,4 @@ router.post('/:aid/delete', canWrite, async (req, res) => {
 });
 
 module.exports = router;
+module.exports.loadExport = loadExport;

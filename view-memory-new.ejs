@@ -17,7 +17,16 @@ window.addEventListener('DOMContentLoaded',async function(){
       const response=await fetch('/muse/d/'+data.id+'/foto/'+i+'?original=1',{mode:'same-origin',redirect:'error'});
       if(!response.ok || !response.headers.get('content-disposition')) throw new Error();
       const ext=data.extensions[i];
-      files.push(new File([await response.blob()],'Muse-'+(i+1)+'.'+ext,{type:'image/'+(ext==='jpg'?'jpeg':ext)}));
+      const kind=data.kinds[i];
+      const type=kind==='document'?'application/octet-stream':kind+'/'+({jpg:'jpeg',mov:'quicktime',mp3:'mpeg',m4a:'mp4'}[ext]||ext);
+      const file=new File([await response.blob()],'Muse-'+(i+1)+'.'+ext,{type});
+      if(kind==='document'||kind==='audio') {
+        const input=fields.namedItem(kind);
+        const transfer=new DataTransfer();
+        transfer.items.add(file);
+        input.files=transfer.files;
+        if(input.files.length!==1) throw new Error();
+      } else files.push(file);
     }
     fields.title.value=data.title;
     fields.story.value=data.story;
@@ -25,7 +34,7 @@ window.addEventListener('DOMContentLoaded',async function(){
     fields.memory_date.value=data.event_date;
     if(data.event_date) fields.date_precision.value='exact';
     if(files.length) window.__lvPhotoDrop.addFiles(files);
-    note.textContent=(en?'Photos loaded · ':'Fotos cargadas · ')+files.length+
+    note.textContent=(en?'Files loaded · ':'Archivos cargados · ')+data.extensions.length+
       (en?'. Review before saving. Saving shares a copy with this family.':'. Revisa antes de guardar. Al guardar compartirás una copia con esta familia.');
     document.getElementById('muse-lock').disabled=false;
   } catch {

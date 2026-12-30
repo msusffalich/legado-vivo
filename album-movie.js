@@ -125,4 +125,12 @@ function movieRoutes(router, loadAlbum) {
   });
 }
 
-module.exports = { movieRoutes };
+function museMovie(fid,uid,aid,data,jobId) {
+  const owner=JSON.stringify([fid,String(aid),uid]);
+  const assets=data.items.flatMap(it=>it.kind==='memory' && it.memory.family_id===fid?visuals(it.memory):[]);
+  if (!assets.length) return null;
+  const job=jobId?jobs.get(jobId):startMovie(owner,assets,data.fname+'.mp4');
+  if (!job || job.owner!==owner || job.signature!==JSON.stringify(assets)) return null;
+  return {id:job.id,state:job.state,done:job.done,total:job.total};
+}
+module.exports = { movieRoutes,museMovie };

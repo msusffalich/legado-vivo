@@ -1,15 +1,18 @@
 <%- include('view-inc-familytabs', { tab: 'workshop' }) %>
 <h1><%= album ? t('edit_album') : t('new_album') %></h1>
+<% const selection=typeof museDraft!=='undefined' && museDraft; if (selection) { %>
+<p class="card highlight"><%= lang==='en'?'Private Muse selection. Saving creates a family album.':'Selección privada de Muse. Al guardar crearás un álbum para la familia.' %></p>
+<% } %>
 <div class="card">
 <form method="post" action="<%= formAction || ('/families/' + family.id + '/workshop') %>" id="albumForm"
   data-language="<%= lang %>"
-  data-draft-user="<%= user.id %>"
+  data-draft-user="<%= user.id %>" data-selection="<%= selection ? selection.id : '' %>"
   data-messages="<%= JSON.stringify({ titlePh: t('story_title_ph'), textPh: t('story_text_ph'), up: t('move_up'), down: t('move_down'), del: t('delete'), empty: lang === 'en' ? 'Select at least one memory or add a story.' : 'Selecciona al menos un recuerdo o agrega una historia.', failed: lang === 'en' ? 'The album could not be saved. Your title, narrative and selection are still here. Please try again.' : 'No se pudo guardar el álbum. Tu título, narrativa y selección se conservan aquí. Inténtalo de nuevo.', saving: lang === 'en' ? 'Saving album…' : 'Guardando álbum…', restored: lang === 'en' ? 'Your unfinished album has been restored.' : 'Se recuperó tu álbum sin terminar.', selected: lang === 'en' ? 'Selected memories: ' : 'Recuerdos seleccionados: ' }) %>">
   <input type="hidden" name="revision" value="<%= album ? album.edit_revision : '' %>">
   <input type="hidden" name="blocks" id="blocksJson" value="">
-  <label><%= t('album_title') %> *<input name="title" required maxlength="200" placeholder="<%= t('album_hint') %>" value="<%= album ? album.title : '' %>"></label>
+  <label><%= t('album_title') %> *<input name="title" required maxlength="200" placeholder="<%= t('album_hint') %>" value="<%= album ? album.title : selection ? selection.title : '' %>"></label>
   <label><%= t('album_narrative') %> <span class="muted small">(<%= t('optional') %>)</span>
-    <textarea name="narrative" rows="4" maxlength="5000" placeholder="<%= t('album_narrative_hint') %>"><%= album && album.narrative ? album.narrative : '' %></textarea>
+    <textarea name="narrative" rows="4" maxlength="5000" placeholder="<%= t('album_narrative_hint') %>"><%= album && album.narrative ? album.narrative : selection ? selection.narrative : '' %></textarea>
   </label>
   <label><%= t('album_theme') %>
     <select name="theme">
@@ -150,6 +153,7 @@ body.album-moving { user-select: none; cursor: grabbing; }
   var T = JSON.parse(form.getAttribute('data-messages'));
   var status = document.getElementById('albumStatus');
   var draftKey = 'legado-album:' + form.getAttribute('data-draft-user') + ':' + form.getAttribute('action');
+  if (form.getAttribute('data-selection')) draftKey += ':' + form.getAttribute('data-selection');
   var saving = false;
   var initialDraft, lastDraft;
   var revision = form.elements.revision;
